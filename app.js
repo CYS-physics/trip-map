@@ -374,6 +374,20 @@
     };
   }
 
+  function makeDotIcon(color, size = 14, stroke = '#ffffff') {
+    const s = Math.max(20, size + 10);
+    const r = Math.round(size / 2);
+    const cx = s / 2;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}">
+      <circle cx="${cx}" cy="${cx}" r="${r}" fill="${color}" stroke="${stroke}" stroke-width="2.5"/>
+    </svg>`;
+    return {
+      url: svgDataUrl(svg),
+      scaledSize: new google.maps.Size(s, s),
+      anchor: new google.maps.Point(cx, cx)
+    };
+  }
+
   // ---------------------------------------------------------------------------
   // GOOGLE MAPS INSTANCE & OVERLAY MANAGEMENT
   // ---------------------------------------------------------------------------
