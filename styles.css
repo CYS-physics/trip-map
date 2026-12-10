@@ -91,6 +91,21 @@ code {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   z-index: 30;
+  max-height: 140px;
+  overflow: hidden;
+  transition: max-height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 180ms ease,
+              border-color 180ms ease;
+}
+
+.app-shell.chrome-collapsed .top-bar {
+  max-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-bottom-color: transparent !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .brand {
@@ -1308,34 +1323,163 @@ code {
 /* ===== RESPONSIVE (MOBILE) ===== */
 @media (max-width: 860px) {
   .top-bar {
-    padding: 8px 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    padding: 6px 10px;
+  }
+  .header-controls {
+    display: contents;
+  }
+  .brand {
+    order: 1;
+    flex: 1 1 auto;
+    min-width: 110px;
+    gap: 7px;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    font-size: 14px;
+  }
+  .brand-title {
+    font-size: 14px;
   }
   .brand-sub {
     display: none;
   }
-  .mob-seg {
-    display: inline-flex;
+  .excel-btn {
+    order: 2;
+    padding: 4px 8px;
+    font-size: 11px;
+    border-radius: 8px;
   }
+  .lock-btn {
+    order: 3;
+    width: 28px;
+    height: 28px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
+  .country-seg {
+    order: 4;
+    flex: 1 1 auto;
+    justify-content: center;
+    padding: 2px;
+  }
+  .mob-seg {
+    order: 5;
+    display: inline-flex;
+    flex: 0 0 auto;
+    padding: 2px;
+  }
+  .seg-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
   .workspace {
     flex-direction: column-reverse;
   }
   .left-pane {
     width: 100%;
-    height: 56%;
+    height: 62%;
     border-right: none;
     border-top: 1px solid var(--border);
+    transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .map-pane {
     width: 100%;
-    height: 44%;
+    height: 38%;
+    transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .workspace.mob-map .left-pane { display: none; }
-  .workspace.mob-map .map-pane { height: 100%; }
-  .workspace.mob-list .map-pane { display: none; }
-  .workspace.mob-list .left-pane { height: 100%; }
+  .app-shell.chrome-collapsed .left-pane {
+    height: 66%;
+  }
+  .app-shell.chrome-collapsed .map-pane {
+    height: 34%;
+  }
+  .workspace.mob-map .left-pane,
+  .app-shell.chrome-collapsed .workspace.mob-map .left-pane { display: none; }
+  .workspace.mob-map .map-pane,
+  .app-shell.chrome-collapsed .workspace.mob-map .map-pane { height: 100%; }
+  .workspace.mob-list .map-pane,
+  .app-shell.chrome-collapsed .workspace.mob-list .map-pane { display: none; }
+  .workspace.mob-list .left-pane,
+  .app-shell.chrome-collapsed .workspace.mob-list .left-pane { height: 100%; }
 
+  .nav-tabs {
+    padding: 4px 4px 0;
+  }
+  .nav-tab {
+    font-size: 11px;
+    padding: 6px 2px 7px;
+  }
+  .panel-subbar {
+    padding: 6px 10px 5px;
+    transition: padding 200ms ease;
+  }
+  .subbar-row {
+    margin-bottom: 5px;
+    max-height: 36px;
+    overflow: hidden;
+    transition: max-height 200ms ease, margin 200ms ease, opacity 160ms ease;
+  }
+  .subbar-label {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-shell.chrome-collapsed #panel-itinerary .panel-subbar {
+    padding: 4px 10px 3px;
+  }
+  .app-shell.chrome-collapsed #panel-itinerary .subbar-row {
+    max-height: 0;
+    margin-bottom: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .day-pill {
+    min-width: 50px;
+    padding: 4px 6px;
+    border-radius: 8px;
+  }
+  .day-pill-top {
+    font-size: 11.5px;
+  }
+  .day-pill-sub {
+    font-size: 10.5px;
+  }
+  .scroll-y {
+    padding: 10px;
+    gap: 10px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .map-top-overlay {
+    top: 7px;
+    left: 8px;
+    right: 48px;
+    gap: 4px;
+  }
+  .map-pill {
+    font-size: 11px;
+    padding: 4px 9px;
+  }
   .map-legend { display: none; }
-  .map-side-tools { top: 88px; }
+  .map-side-tools {
+    top: 66px;
+    right: 8px;
+    gap: 5px;
+  }
+  .map-tool-btn {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+    border-radius: 8px;
+  }
   .place-sheet {
     left: 10px;
     right: 10px;
@@ -2028,4 +2172,85 @@ code {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* ===== SCROLL-SYNCED MAP & COLLAPSIBLE TOPBAR ===== */
+.subbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ghost-btn.active-sync {
+  background: var(--wine-soft);
+  border-color: var(--wine-border);
+  color: var(--wine);
+}
+
+.topbar-restore-btn {
+  position: fixed;
+  right: 12px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  z-index: 45;
+  border: 1px solid rgba(136, 19, 55, 0.28);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--wine);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 6px 11px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(28, 25, 23, 0.16);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(10px) scale(0.95);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease;
+}
+
+.app-shell.chrome-collapsed .topbar-restore-btn {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.topbar-restore-btn:hover {
+  background: var(--wine);
+  color: #ffffff;
+}
+
+.map-scroll-pill {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 18;
+  max-width: calc(100% - 76px);
+  background: rgba(136, 19, 55, 0.92);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 999px;
+  box-shadow: 0 3px 12px rgba(136, 19, 55, 0.28);
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  transition: opacity 160ms ease, transform 180ms ease;
+}
+
+@media (min-width: 861px) {
+  .map-scroll-pill {
+    bottom: 62px;
+    left: 12px;
+  }
+}
+
+.item-card.scroll-active {
+  border-color: var(--wine);
+  background: linear-gradient(90deg, rgba(136, 19, 55, 0.06) 0%, #ffffff 28%);
+  box-shadow: 0 3px 12px rgba(136, 19, 55, 0.10), inset 3px 0 0 var(--wine);
+}
+
 

@@ -244,6 +244,10 @@
     savedSubtab: 'somsik',
     activeDay: 2,
     overviewMode: false,
+    scrollMapSync: true,
+    chromeCollapsed: false,
+    scrollActiveStopId: null,
+    scrollOverviewDay: null,
     explorerRegion: 'melbourne',
     explorerCat: 'all',
     showWineGuide: true,
@@ -340,10 +344,14 @@
   }
 
   function makeNumberPinIcon(num, color, selected = false) {
-    const size = selected ? 40 : 34;
+    const size = selected ? 44 : 34;
+    const halo = selected
+      ? `<circle cx="18" cy="17" r="16.5" fill="${color}" fill-opacity="0.24"/>`
+      : '';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size + 8}" viewBox="0 0 36 44">
       <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity="0.28"/></filter></defs>
-      <path filter="url(#s)" d="M18 2C9.7 2 3 8.7 3 17c0 10.6 15 24 15 24s15-13.4 15-24C33 8.7 26.3 2 18 2z" fill="${color}" stroke="#ffffff" stroke-width="${selected ? 2.8 : 2.2}"/>
+      ${halo}
+      <path filter="url(#s)" d="M18 2C9.7 2 3 8.7 3 17c0 10.6 15 24 15 24s15-13.4 15-24C33 8.7 26.3 2 18 2z" fill="${color}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}"/>
       <text x="18" y="21.5" text-anchor="middle" fill="#ffffff" font-family="Plus Jakarta Sans, sans-serif" font-size="13.5" font-weight="700">${num}</text>
     </svg>`;
     return {
@@ -419,11 +427,19 @@
   let map = null;
   let geocoder = null;
   let routeMarkers = [];
+  let routeMarkerMeta = [];
   let routePolylines = [];
   let wineryMarkers = [];
   let stayMarkers = [];
   let savedMarkers = [];
   let regionExplorerMarkers = [];
+
+  // Scroll-driven header auto-hide & map sync runtime guards
+  let chromeToggleLockUntil = 0;
+  let ignoreItineraryScrollUntil = 0;
+  let manualMapHoldUntil = 0;
+  let scrollMapTimer = null;
+  const lastScrollTopByEl = new WeakMap();
 
   window.gm_authFailure = function () {
     const banner = document.getElementById('map-error-banner');
@@ -449,6 +465,10 @@
       zoomControl: true,
       zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
       gestureHandling: 'greedy'
+    });
+
+    map.addListener('dragstart', () => {
+      manualMapHoldUntil = Date.now() + 1800;
     });
 
     map.addListener('click', (e) => {
@@ -481,6 +501,7 @@
 
   function renderRouteLayer() {
     clearMarkerList(routeMarkers);
+    routeMarkerMeta.length = 0;
     clearMarkerList(routePolylines);
     if (!state.layers.route) return;
 
@@ -528,23 +549,254 @@
     };
 
     d.stops.forEach((stop, idx) => {
-      const isSel = state.selected && (
-        (state.selected.kind === 'stop' && state.selected.id === stop.id) ||
-        (state.selected.kind === 'winery' && stop.wineryId && state.selected.id === stop.wineryId)
+      const color = kindColor[stop.kind] || '#0f766e';
+      const isSel = Boolean(
+        (state.selected && (
+          (state.selected.kind === 'stop' && state.selected.id === stop.id) ||
+          (state.selected.kind === 'winery' && stop.wineryId && state.selected.id === stop.wineryId)
+        )) ||
+        (state.scrollActiveStopId && state.scrollActiveStopId === stop.id)
       );
       const marker = new google.maps.Marker({
         position: { lat: stop.lat, lng: stop.lng },
         map,
         title: `${idx + 1}. ${stop.name}`,
-        icon: makeNumberPinIcon(idx + 1, kindColor[stop.kind] || '#0f766e', isSel),
-        zIndex: isSel ? 900 : 500 + (30 - idx)
+        icon: makeNumberPinIcon(idx + 1, color, isSel),
+        zIndex: isSel ? 950 : 500 + (30 - idx)
       });
       marker.addListener('click', () => {
         if (state.pickingOnMap) return;
         selectItem({ kind: 'stop', id: stop.id, data: stop, dayNum: d.day, order: idx + 1 });
       });
       routeMarkers.push(marker);
+      routeMarkerMeta.push({ marker, stopId: stop.id, stop, order: idx + 1, color, active: isSel });
     });
+  }
+
+  function highlightScrollStopOnMap(stopId) {
+    if (!map || !routeMarkerMeta.length) return;
+    routeMarkerMeta.forEach((meta, idx) => {
+      const isSel = Boolean(
+        (state.selected && (
+          (state.selected.kind === 'stop' && state.selected.id === meta.stopId) ||
+          (state.selected.kind === 'winery' && meta.stop.wineryId && state.selected.id === meta.stop.wineryId)
+        )) ||
+        (stopId && meta.stopId === stopId)
+      );
+      if (meta.active !== isSel) {
+        meta.active = isSel;
+        meta.marker.setIcon(makeNumberPinIcon(meta.order, meta.color, isSel));
+        meta.marker.setZIndex(isSel ? 950 : 500 + (30 - idx));
+      }
+    });
+  }
+
+  function setMapScrollPill(text) {
+    const pill = document.getElementById('map-scroll-pill');
+    if (!pill) return;
+    if (!text) {
+      pill.classList.add('hidden');
+      pill.textContent = '';
+    } else {
+      pill.textContent = text;
+      pill.classList.remove('hidden');
+    }
+  }
+
+  function setChromeCollapsed(collapsed) {
+    const next = Boolean(collapsed);
+    if (state.chromeCollapsed === next) return;
+    state.chromeCollapsed = next;
+    chromeToggleLockUntil = Date.now() + 340;
+    const shell = document.getElementById('app-shell');
+    if (shell) shell.classList.toggle('chrome-collapsed', next);
+    if (map && typeof google !== 'undefined') {
+      setTimeout(() => google.maps.event.trigger(map, 'resize'), 240);
+    }
+  }
+
+  function syncItineraryScrollToMap() {
+    if (!state.scrollMapSync || state.activeTab !== 'itinerary') return;
+    const body = document.getElementById('itinerary-body');
+    if (!body) return;
+
+    const cRect = body.getBoundingClientRect();
+    if (!cRect.height) return;
+    const nearBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 24;
+    const focusY = cRect.top + Math.min(cRect.height * 0.30, 120);
+
+    // Overview mode (20-day summary cards): smoothly switch previewed day on map
+    if (state.overviewMode) {
+      const cards = Array.from(body.querySelectorAll('.item-card[data-overview-day]'));
+      if (!cards.length) return;
+      let chosen = nearBottom ? cards[cards.length - 1] : cards[0];
+      if (!nearBottom) {
+        let bestDist = Infinity;
+        for (const card of cards) {
+          const r = card.getBoundingClientRect();
+          if (r.bottom < cRect.top || r.top > cRect.bottom) continue;
+          const anchorY = r.top + Math.min(r.height * 0.35, 34);
+          const dist = Math.abs(anchorY - focusY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            chosen = card;
+          }
+        }
+      }
+      const dayNum = Number(chosen.dataset.overviewDay);
+      if (!dayNum || dayNum === state.scrollOverviewDay) return;
+      state.scrollOverviewDay = dayNum;
+      cards.forEach(c => c.classList.toggle('scroll-active', c === chosen));
+
+      const d = getDay(dayNum);
+      if (!d) return;
+      state.activeDay = dayNum;
+      document.querySelectorAll('#day-strip .day-pill').forEach(p => {
+        p.classList.toggle('active', p.id === `day-pill-${dayNum}`);
+      });
+      const pillEl = document.getElementById(`day-pill-${dayNum}`);
+      if (pillEl) pillEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+
+      setMapScrollPill(`📅 Day ${d.day} · ${d.region}`);
+      if (scrollMapTimer) clearTimeout(scrollMapTimer);
+      scrollMapTimer = setTimeout(() => {
+        if (!state.scrollMapSync || !state.overviewMode) return;
+        renderRouteLayer();
+        if (Date.now() > manualMapHoldUntil) fitActiveDay();
+      }, 130);
+      return;
+    }
+
+    // Day detail mode: sync visible stop card with map pan + enlarged numbered pin
+    const cards = Array.from(body.querySelectorAll('.item-card[data-stop-id]'));
+    if (!cards.length) return;
+
+    if (body.scrollTop < 44) {
+      cards.forEach(c => c.classList.remove('scroll-active'));
+      if (state.scrollActiveStopId !== null) {
+        state.scrollActiveStopId = null;
+        highlightScrollStopOnMap(null);
+        setMapScrollPill('');
+        if (scrollMapTimer) clearTimeout(scrollMapTimer);
+        scrollMapTimer = setTimeout(() => {
+          if (state.scrollActiveStopId === null && state.scrollMapSync && Date.now() > manualMapHoldUntil) {
+            fitActiveDay();
+          }
+        }, 120);
+      }
+      return;
+    }
+
+    let chosen = nearBottom ? cards[cards.length - 1] : null;
+    if (!chosen) {
+      let bestDist = Infinity;
+      for (const card of cards) {
+        const r = card.getBoundingClientRect();
+        if (r.bottom < cRect.top + 4 || r.top > cRect.bottom - 4) continue;
+        const anchorY = r.top + Math.min(r.height * 0.35, 36);
+        const dist = Math.abs(anchorY - focusY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          chosen = card;
+        }
+      }
+    }
+    if (!chosen) return;
+
+    const stopId = chosen.dataset.stopId;
+    if (!stopId || stopId === state.scrollActiveStopId) return;
+
+    state.scrollActiveStopId = stopId;
+    cards.forEach(c => c.classList.toggle('scroll-active', c === chosen));
+
+    const d = getDay(state.activeDay);
+    if (!d) return;
+    const idx = d.stops.findIndex(s => s.id === stopId);
+    if (idx < 0) return;
+    const stop = d.stops[idx];
+
+    highlightScrollStopOnMap(stopId);
+    setMapScrollPill(`📍 ${idx + 1}. ${stop.name}`);
+
+    if (scrollMapTimer) clearTimeout(scrollMapTimer);
+    scrollMapTimer = setTimeout(() => {
+      if (!map || !state.scrollMapSync || state.scrollActiveStopId !== stopId) return;
+      if (Date.now() < manualMapHoldUntil) return;
+      if (d.mapCountry && state.mapCountry !== d.mapCountry) {
+        state.mapCountry = d.mapCountry;
+        updateSwitchCountryBtn();
+      }
+      const curZoom = map.getZoom() || 12;
+      if (curZoom < 13) map.setZoom(13);
+      map.panTo({ lat: stop.lat, lng: stop.lng });
+    }, 120);
+  }
+
+  function handleScrollChromeAutoHide(el) {
+    const now = Date.now();
+    const curTop = Math.max(0, el.scrollTop);
+    const prevTop = lastScrollTopByEl.has(el) ? lastScrollTopByEl.get(el) : curTop;
+    lastScrollTopByEl.set(el, curTop);
+
+    if (now < chromeToggleLockUntil) return;
+    if (el.id === 'itinerary-body' && now < ignoreItineraryScrollUntil) return;
+
+    const delta = curTop - prevTop;
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (curTop <= 14) {
+      setChromeCollapsed(false);
+    } else if (delta > 8 && curTop > 34 && maxScroll > 70) {
+      setChromeCollapsed(true);
+    } else if (delta < -14) {
+      setChromeCollapsed(false);
+    }
+  }
+
+  function bindScrollExperience() {
+    const scrollIds = ['itinerary-body', 'region-explorer-body', 'winery-list', 'saved-list', 'bookings-content'];
+    scrollIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      lastScrollTopByEl.set(el, 0);
+      let rafPending = false;
+      el.addEventListener('scroll', () => {
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          handleScrollChromeAutoHide(el);
+          if (id === 'itinerary-body' && Date.now() >= ignoreItineraryScrollUntil) {
+            syncItineraryScrollToMap();
+          }
+        });
+      }, { passive: true });
+    });
+
+    const btnScrollSync = document.getElementById('btn-scroll-sync');
+    if (btnScrollSync) {
+      btnScrollSync.addEventListener('click', () => {
+        state.scrollMapSync = !state.scrollMapSync;
+        updateUIState();
+        if (!state.scrollMapSync) {
+          state.scrollActiveStopId = null;
+          state.scrollOverviewDay = null;
+          highlightScrollStopOnMap(null);
+          setMapScrollPill('');
+          document.querySelectorAll('#itinerary-body .scroll-active').forEach(c => c.classList.remove('scroll-active'));
+          showToast('🧭 일정 스크롤 지도 연동을 일시 정지했습니다.');
+        } else {
+          syncItineraryScrollToMap();
+          showToast('🧭 일정 스크롤에 맞춰 지도가 자동으로 움직입니다!');
+        }
+      });
+    }
+
+    const btnShowTopbar = document.getElementById('btn-show-topbar');
+    if (btnShowTopbar) {
+      btnShowTopbar.addEventListener('click', () => {
+        setChromeCollapsed(false);
+      });
+    }
   }
 
   function renderWineryLayer() {
@@ -1267,10 +1519,11 @@
     if (state.overviewMode) {
       body.innerHTML = getVisibleDays().map(d => {
         const active = d.day === state.activeDay;
+        const scrollActive = d.day === state.scrollOverviewDay;
         const done = state.dayStatus[d.day] === '예약 완료';
         const wc = d.stops.filter(s => s.kind === 'winery').length;
         return `
-          <div class="item-card ${active ? 'selected' : ''}" onclick="window.appActions.openDayFromOverview(${d.day})">
+          <div class="item-card ${active ? 'selected' : ''} ${scrollActive ? 'scroll-active' : ''}" data-overview-day="${d.day}" onclick="window.appActions.openDayFromOverview(${d.day})">
             <div class="stop-top">
               <span style="font-size:12px; font-weight:700;">${d.country === 'nz' ? '🇳🇿' : d.country === 'both' ? '✈️' : '🇦🇺'} Day ${d.day} · ${d.date}</span>
               <span class="badge ${done ? 'badge-done' : 'badge-todo'}">${state.dayStatus[d.day]}</span>
@@ -1294,7 +1547,7 @@
     const kindColor = { winery: '#881337', activity: '#0f766e', stay: '#15803d', food: '#c2410c', airport: '#2563eb' };
 
     body.innerHTML = `
-      <div class="day-hero">
+      <div class="day-hero" data-scroll-hero="true">
         <div class="day-hero-head">
           <div style="min-width:0;">
             <div class="day-meta">
@@ -1352,8 +1605,11 @@
           (state.selected.kind === 'stop' && state.selected.id === stop.id) ||
           (state.selected.kind === 'winery' && stop.wineryId && state.selected.id === stop.wineryId)
         );
+        const isScrollSel = state.scrollActiveStopId && state.scrollActiveStopId === stop.id;
         return `
-          <div class="item-card ${isSel ? 'selected' : ''}"
+          <div class="item-card ${isSel ? 'selected' : ''} ${isScrollSel ? 'scroll-active' : ''}"
+            data-stop-id="${stop.id}"
+            data-day="${d.day}"
             draggable="true"
             ondragstart="window.appActions.onDragStart(event, ${d.day}, ${idx})"
             ondragover="window.appActions.onDragOver(event)"
@@ -2365,6 +2621,12 @@
       guideBtn.textContent = state.showWineGuide ? '📖 공식 와인 가이드 ▾' : '📖 공식 와인 가이드';
     }
 
+    const syncBtn = document.getElementById('btn-scroll-sync');
+    if (syncBtn) {
+      syncBtn.classList.toggle('active-sync', state.scrollMapSync);
+      syncBtn.textContent = state.scrollMapSync ? '🧭 지도 연동' : '🧭 연동 꺼짐';
+    }
+
     const ws = document.getElementById('workspace');
     ws.classList.remove('mob-map', 'mob-list');
     if (state.mobileMode === 'map') ws.classList.add('mob-map');
@@ -2397,10 +2659,19 @@
     goToDay(dayNum) {
       state.activeTab = 'itinerary';
       state.activeDay = Number(dayNum);
+      state.scrollActiveStopId = null;
+      state.scrollOverviewDay = null;
+      setMapScrollPill('');
       closeSheet();
       updateUIState();
       renderDayStrip();
       renderItineraryBody();
+      const body = document.getElementById('itinerary-body');
+      if (body) {
+        ignoreItineraryScrollUntil = Date.now() + 360;
+        body.scrollTop = 0;
+        lastScrollTopByEl.set(body, 0);
+      }
       renderAllMapLayers();
       fitActiveDay();
     },
@@ -2422,6 +2693,7 @@
       const idx = d.stops.findIndex(s => s.id === stopId);
       if (idx < 0) return;
       const stop = d.stops[idx];
+      manualMapHoldUntil = Date.now() + 1400;
       panToPoint(stop.lat, stop.lng, 14, d.mapCountry);
       selectItem({ kind: 'stop', id: stop.id, data: stop, dayNum, order: idx + 1 });
     },
@@ -2938,6 +3210,10 @@
   document.querySelectorAll('[data-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.activeTab = btn.dataset.tab;
+      state.scrollActiveStopId = null;
+      state.scrollOverviewDay = null;
+      setMapScrollPill('');
+      setChromeCollapsed(false);
       updateUIState();
       renderAllMapLayers();
       if (state.activeTab === 'regions') {
@@ -2995,13 +3271,23 @@
   document.querySelectorAll('[data-mob]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.mobileMode = btn.dataset.mob;
+      if (state.mobileMode === 'map') setChromeCollapsed(false);
       updateUIState();
     });
   });
 
   document.getElementById('btn-overview-toggle').addEventListener('click', () => {
     state.overviewMode = !state.overviewMode;
+    state.scrollActiveStopId = null;
+    state.scrollOverviewDay = null;
+    setMapScrollPill('');
     renderItineraryBody();
+    const body = document.getElementById('itinerary-body');
+    if (body) {
+      ignoreItineraryScrollUntil = Date.now() + 360;
+      body.scrollTop = 0;
+      lastScrollTopByEl.set(body, 0);
+    }
   });
 
   document.getElementById('winery-search').addEventListener('input', e => {
@@ -3084,6 +3370,7 @@
   renderBookingsTab();
   updateLayerButtons();
   updateSwitchCountryBtn();
+  bindScrollExperience();
   updateSyncIndicators();
   updateUIState();
   syncFromGoogleSheet(true);
