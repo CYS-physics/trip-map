@@ -2114,11 +2114,10 @@
     selectExplorerRegion(regionId) {
       state.explorerRegion = regionId;
       state.explorerCat = 'all';
-      closeSheet();
       updateUIState();
       renderRegionExplorerPills();
       renderRegionExplorerBody();
-      renderAllMapLayers();
+      closeSheet();
       fitRegionExplorer();
     },
     openDayFromOverview(dayNum) {
