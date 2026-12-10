@@ -83,6 +83,10 @@
     setHref('link-saved-maps', meta.savedMapsListUrl);
     setHref('link-map-error-maps', meta.savedMapsListUrl);
     setHref('link-gsheet', meta.spreadsheetUrl);
+    const locSel = document.getElementById('tm-location');
+    if (locSel && Array.isArray(meta.cellarLocations) && meta.cellarLocations.length) {
+      locSel.innerHTML = meta.cellarLocations.map(loc => '<option value="' + loc + '">' + loc + '</option>').join('');
+    }
   }
 
   function showUnlockedApp(payload) {
@@ -200,10 +204,25 @@
       OFFICIAL_WINE_GUIDES = {},
       WINE_COMPARISON = [],
       VARIETAL_PROFILES = [],
-      EXPLORER_REGIONS = []
+      EXPLORER_REGIONS = [],
+      WINERY_WINE_LISTS = {}
     } = VAULT_DATA;
 
   const WINERY_BY_ID = Object.fromEntries(WINERIES.map(w => [w.id, w]));
+  const BOTTLE_BY_ID = {};
+  Object.entries(WINERY_WINE_LISTS).forEach(([wineryId, cat]) => {
+    const w = WINERY_BY_ID[wineryId];
+    (cat.wines || []).forEach(bottle => {
+      BOTTLE_BY_ID[bottle.id] = {
+        bottle,
+        wineryId,
+        wineryName: w ? w.name : wineryId,
+        region: w ? w.region : '',
+        website: cat.website || ''
+      };
+    });
+  });
+
   const STORAGE_KEY = 'trip_map_planner_state_v4';
 
   function deepClone(obj) {
@@ -245,6 +264,9 @@
     selected: null,
     checklist: saved.checklist || Object.fromEntries(DEFAULT_CHECKLIST.map(c => [c.id, c.done])),
     dayStatus: saved.dayStatus || Object.fromEntries(DEFAULT_DAYS.map(d => [d.day, d.status])),
+    wineWishlist: saved.wineWishlist || {},
+    wineTastings: saved.wineTastings || {},
+    tastingEdit: null, // { wineryId, bottleId }
     sheetApiConnected: false,
     sheetLastSync: '',
     hasUnsavedExcel: false,
@@ -264,7 +286,9 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         days: state.days,
         checklist: state.checklist,
-        dayStatus: state.dayStatus
+        dayStatus: state.dayStatus,
+        wineWishlist: state.wineWishlist,
+        wineTastings: state.wineTastings
       }));
     } catch {}
   }
@@ -796,6 +820,8 @@
       days: state.days,
       dayStatus: state.dayStatus,
       checklist: state.checklist,
+      wineWishlist: state.wineWishlist,
+      wineTastings: state.wineTastings,
       auRows: makeRows('au'),
       nzRows: makeRows('nz')
     };
@@ -825,6 +851,12 @@
         }
         if (data.savedState.dayStatus) state.dayStatus = data.savedState.dayStatus;
         if (data.savedState.checklist) state.checklist = data.savedState.checklist;
+        if (data.savedState.wineWishlist && typeof data.savedState.wineWishlist === 'object') {
+          state.wineWishlist = { ...data.savedState.wineWishlist, ...state.wineWishlist };
+        }
+        if (data.savedState.wineTastings && typeof data.savedState.wineTastings === 'object') {
+          state.wineTastings = { ...data.savedState.wineTastings, ...state.wineTastings };
+        }
       }
 
       if (data.sheetOverrides) {
@@ -845,6 +877,7 @@
       renderItineraryBody();
       renderRegionExplorerPills();
       renderRegionExplorerBody();
+      renderWineryList();
       renderBookingsTab();
       renderAllMapLayers();
       updateSyncIndicators();
@@ -882,6 +915,13 @@
     state.sheetApiConnected = true;
     state.sheetLastSync = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
     return true;
+  }
+
+  function syncCellarToCloud() {
+    if (!APPS_SCRIPT_URL || !API_TOKEN) return;
+    pushToGoogleSheet().then(ok => {
+      if (ok) updateSyncIndicators();
+    }).catch(() => {});
   }
 
   async function onScheduleMutated(actionLabel) {
@@ -995,6 +1035,7 @@
       const wGuide = getWineGuideForRegionName(w.region);
       const matchedVarietals = getMatchedVarietalProfiles(w.grapes);
       const officialLink = wGuide && wGuide.officialLinks && wGuide.officialLinks[0];
+      const wCat = WINERY_WINE_LISTS[w.id];
       body.innerHTML = `
         ${w.warning ? `<div class="warn-text" style="margin:0;">⚠️ ${w.warning}</div>` : ''}
         <div>${w.note}</div>
@@ -1003,6 +1044,7 @@
           <div><strong>다이닝:</strong> ${w.dining}</div>
           <div><strong>예약/영업:</strong> ${w.booking}</div>
         </div>
+        ${wCat ? renderWineryCatalogBlock(w, true, true) : ''}
         ${matchedVarietals.length || wGuide ? `
           <div class="sheet-wine-box">
             <strong>🍇 공식 테이스팅 & 테루아 노트${wGuide ? ' · ' + wGuide.sourceLabel : ''}</strong>
@@ -1020,7 +1062,7 @@
       actions.innerHTML = `
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${state.activeDay}에 추가</button>
-          ${officialLink ? `<a href="${officialLink.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 산지 ↗</a>` : ''}
+          ${wCat && wCat.website ? `<a href="${wCat.website}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 홈페이지 ↗</a>` : (officialLink ? `<a href="${officialLink.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 산지 ↗</a>` : '')}
         </div>
         <a href="${gmapsPlaceUrl(w.name, w.lat, w.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
       `;
@@ -1765,6 +1807,7 @@
         ? `<div class="card" style="text-align:center; color:var(--ink-muted); font-size:13px;">선택한 카테고리에 해당하는 장소가 이 지역에 없습니다.</div>`
         : list.map(it => {
             const isSel = state.selected && state.selected.id === it.id;
+            const hasCatalog = it.source === 'winery' && WINERY_WINE_LISTS[it.id];
             return `
               <div class="item-card ${isSel ? 'selected' : ''}" onclick="${clickExpr(it)}">
                 <div class="stop-top">
@@ -1781,6 +1824,7 @@
                 <p class="stop-desc" style="margin-bottom:4px;">${it.sub}</p>
                 ${it.desc ? `<p class="stop-desc" style="color:var(--ink);">${it.desc}</p>` : ''}
                 ${it.warning ? `<div class="warn-text">⚠️ ${it.warning}</div>` : ''}
+                ${hasCatalog ? renderWineryCatalogBlock(it.raw, false, false) : ''}
                 <div class="card-add-row" onclick="event.stopPropagation()">
                   <span style="font-size:11.5px; color:var(--ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${it.extra || ''}</span>
                   <button class="ghost-btn" onclick="${addExpr(it)}">
@@ -1793,6 +1837,221 @@
     `;
   }
 
+  // --- OFFICIAL WINERY BOTTLE CATALOG & CELLAR NOTES (WSET) ---
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function stylePillClass(style) {
+    if (style === '레드') return 'red';
+    if (style === '화이트') return 'white';
+    if (style === '스파클링') return 'sparkling';
+    if (style === '로제') return 'rose';
+    return 'dessert';
+  }
+
+  function getCellarStats() {
+    const wishIds = Object.keys(state.wineWishlist).filter(id => state.wineWishlist[id] && BOTTLE_BY_ID[id]);
+    const noteIds = Object.keys(state.wineTastings).filter(id => state.wineTastings[id] && BOTTLE_BY_ID[id]);
+    let audTotal = 0;
+    let nzdTotal = 0;
+    let boughtBottles = 0;
+    wishIds.forEach(id => {
+      const b = BOTTLE_BY_ID[id].bottle;
+      if (b.currency === 'AUD') audTotal += (b.priceNum || 0);
+      else if (b.currency === 'NZD') nzdTotal += (b.priceNum || 0);
+    });
+    noteIds.forEach(id => {
+      const n = state.wineTastings[id];
+      boughtBottles += Number(n.boughtQty || 0);
+    });
+    const combinedWineryIds = new Set();
+    [...wishIds, ...noteIds].forEach(id => {
+      if (BOTTLE_BY_ID[id]) combinedWineryIds.add(BOTTLE_BY_ID[id].wineryId);
+    });
+    return {
+      wishCount: wishIds.length,
+      noteCount: noteIds.length,
+      audTotal,
+      nzdTotal,
+      boughtBottles,
+      wineryCount: combinedWineryIds.size,
+      wishIds,
+      noteIds
+    };
+  }
+
+  function updateCellarChipLabel() {
+    const chip = document.getElementById('chip-cellar-filter');
+    if (!chip) return;
+    const st = getCellarStats();
+    const total = new Set([...st.wishIds, ...st.noteIds]).size;
+    chip.textContent = total > 0 ? `♥ 내 위시·시음 (${total})` : '♥ 내 위시·시음';
+  }
+
+  function renderBottleCard(w, bottle, compact = false) {
+    const isWish = Boolean(state.wineWishlist[bottle.id]);
+    const note = state.wineTastings[bottle.id] || null;
+    const sc = stylePillClass(bottle.style);
+    const wsetTags = [
+      `당도 ${bottle.sweetness}`,
+      `산도 ${bottle.acidity}`,
+      bottle.tannin && bottle.tannin !== '없음' ? `타닌 ${bottle.tannin}` : null,
+      `바디 ${bottle.body}`,
+      `여운 ${bottle.finish}`
+    ].filter(Boolean);
+
+    return `
+      <div class="bottle-card ${isWish ? 'wishlisted' : ''}" onclick="event.stopPropagation()">
+        <div class="bottle-top">
+          <div class="bottle-name">${escapeHtml(bottle.name)}</div>
+          <span class="bottle-price">${escapeHtml(bottle.price)}</span>
+        </div>
+        <div class="bottle-meta-row">
+          <span class="style-pill ${sc}">${escapeHtml(bottle.style)}</span>
+          <span>${escapeHtml(bottle.grape)}</span>
+          ${bottle.drinkWindow ? `<span>· ⏳ ${escapeHtml(bottle.drinkWindow)}</span>` : ''}
+        </div>
+        <div class="wset-row">
+          ${wsetTags.map(t => `<span class="wset-pill">${escapeHtml(t)}</span>`).join('')}
+        </div>
+        <div class="bottle-notes">${escapeHtml(bottle.notes)}</div>
+        ${bottle.pairing ? `
+          <div class="bottle-butler">
+            <div>🍽️ ${escapeHtml(bottle.pairing)}</div>
+          </div>
+        ` : ''}
+        ${note ? `
+          <div class="user-tasting-box">
+            <strong>📝 내 시음 ★${escapeHtml(note.rating)}</strong> · ${escapeHtml(note.wouldBuyAgain || '')}
+            ${Number(note.boughtQty || 0) > 0 ? ` · 🛒 ${note.boughtQty}병 (${escapeHtml(note.cellarLocation || '')})` : ''}
+            <div style="margin-top:2px; font-size:11px;">WSET: 당도 ${escapeHtml(note.sweetness)} · 산도 ${escapeHtml(note.acidity)}${note.tannin && note.tannin !== '없음' ? ` · 타닌 ${escapeHtml(note.tannin)}` : ''} · 바디 ${escapeHtml(note.body)} · 여운 ${escapeHtml(note.finish)}</div>
+            ${note.memo ? `<div style="margin-top:2px;">"${escapeHtml(note.memo)}"</div>` : ''}
+          </div>
+        ` : ''}
+        <div class="bottle-actions">
+          <button type="button" class="bottle-btn ${isWish ? 'active-wish' : ''}" onclick="window.appActions.toggleBottleWishlist('${bottle.id}')">
+            ${isWish ? '♥ 위시됨' : '♡ 위시 추가'}
+          </button>
+          <button type="button" class="bottle-btn ${note ? 'active-note' : ''}" onclick="window.appActions.openTastingModal('${w.id}', '${bottle.id}')">
+            ${note ? `★${note.rating} 시음 수정` : '📝 WSET 시음 기록'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderWineryCatalogBlock(w, defaultOpen = false, compact = false) {
+    const cat = WINERY_WINE_LISTS[w.id];
+    if (!cat || !cat.wines || !cat.wines.length) return '';
+    const wishHere = cat.wines.filter(b => state.wineWishlist[b.id]).length;
+    const noteHere = cat.wines.filter(b => state.wineTastings[b.id]).length;
+    const prices = cat.wines.map(b => b.priceNum).filter(Boolean);
+    const curPrefix = cat.wines[0].currency === 'NZD' ? 'NZ$' : 'A$';
+    const priceRange = prices.length ? `${curPrefix}${Math.min(...prices)}–${Math.max(...prices)}` : '';
+
+    return `
+      <details class="wine-list-details" ${defaultOpen ? 'open' : ''} onclick="event.stopPropagation()">
+        <summary>
+          <span>🍾 공식 와인 리스트 & 성질 (${cat.wines.length}종${priceRange ? ' · ' + priceRange : ''})</span>
+          <span style="font-size:11px; font-weight:600; color:var(--ink-muted);">
+            ${wishHere ? `♥${wishHere} ` : ''}${noteHere ? `📝${noteHere} ` : ''}▾
+          </span>
+        </summary>
+        <div class="wine-list-body">
+          <div class="wine-list-head">
+            <span>${escapeHtml(cat.philosophy || '')}</span>
+            ${cat.website ? `<a href="${cat.website}" target="_blank" rel="noopener noreferrer" class="ext-link" style="flex-shrink:0;">공식 ↗</a>` : ''}
+          </div>
+          ${cat.wines.map(b => renderBottleCard(w, b, compact)).join('')}
+        </div>
+      </details>
+    `;
+  }
+
+  function renderCellarSummaryCard() {
+    const st = getCellarStats();
+    const totalBottlesCataloged = Object.keys(BOTTLE_BY_ID).length;
+    const totalWineriesCataloged = Object.keys(WINERY_WINE_LISTS).length;
+    const budgetParts = [];
+    if (st.audTotal > 0) budgetParts.push(`A$${st.audTotal.toLocaleString()}`);
+    if (st.nzdTotal > 0) budgetParts.push(`NZ$${st.nzdTotal.toLocaleString()}`);
+    const hasActivity = st.wishCount > 0 || st.noteCount > 0;
+
+    return `
+      <div class="cellar-summary-card">
+        <div class="cellar-summary-top">
+          <div>
+            <strong style="font-size:13px; color:var(--wine);">🍾 방문 와이너리 공식 리스트 & Cellar Notes</strong>
+            <div style="font-size:11.5px; color:var(--ink-secondary); margin-top:2px;">
+              일정 포함 ${totalWineriesCataloged}곳 · 공식 와인 ${totalBottlesCataloged}종(가격·WSET 성질·음용적기·페어링) 탑재
+            </div>
+          </div>
+          ${hasActivity ? `
+            <button type="button" class="ghost-btn" onclick="window.appActions.copyCellarSummary()">📋 위시·시음 복사</button>
+          ` : ''}
+        </div>
+        <div class="cellar-stats-row">
+          <span class="cellar-stat-pill wine">♥ 위시 ${st.wishCount}병</span>
+          <span class="cellar-stat-pill alpine">📝 시음 기록 ${st.noteCount}건</span>
+          ${st.boughtBottles > 0 ? `<span class="cellar-stat-pill">🛒 구매 ${st.boughtBottles}병</span>` : ''}
+          ${budgetParts.length ? `<span class="cellar-stat-pill">예상 위시 예산 ${budgetParts.join(' + ')}</span>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function openTastingModal(wineryId, bottleId) {
+    const entry = BOTTLE_BY_ID[bottleId];
+    if (!entry) return;
+    state.tastingEdit = { wineryId: entry.wineryId, bottleId };
+    const b = entry.bottle;
+    const existing = state.wineTastings[bottleId] || null;
+
+    document.getElementById('tm-heading').textContent = existing ? '📝 WSET 시음 노트 수정' : '📝 WSET 시음 노트 기록';
+    document.getElementById('tm-sub').textContent = `${entry.wineryName} · ${b.name} (${b.price})`;
+
+    document.getElementById('tm-rating').value = existing ? String(existing.rating) : '4.5';
+    document.getElementById('tm-rebuy').value = existing ? existing.wouldBuyAgain : '꼭 구매';
+    document.getElementById('tm-sweetness').value = existing ? existing.sweetness : (b.sweetness || '드라이');
+    document.getElementById('tm-acidity').value = existing ? existing.acidity : (b.acidity || '높음');
+    document.getElementById('tm-tannin').value = existing ? existing.tannin : (b.tannin || '중간');
+    document.getElementById('tm-body').value = existing ? existing.body : (b.body || '중간');
+    document.getElementById('tm-finish').value = existing ? existing.finish : (b.finish || '긴 여운');
+    document.getElementById('tm-qty').value = existing ? String(existing.boughtQty || 0) : '0';
+
+    const locSel = document.getElementById('tm-location');
+    if (existing && existing.cellarLocation) {
+      const hasOpt = Array.from(locSel.options).some(o => o.value === existing.cellarLocation);
+      if (hasOpt) locSel.value = existing.cellarLocation;
+    } else {
+      locSel.selectedIndex = 0;
+    }
+    document.getElementById('tm-memo').value = existing ? (existing.memo || '') : '';
+
+    const delBtn = document.getElementById('tm-delete');
+    if (delBtn) delBtn.classList.toggle('hidden', !existing);
+
+    document.getElementById('tasting-modal').classList.remove('hidden');
+  }
+
+  function closeTastingModal() {
+    state.tastingEdit = null;
+    document.getElementById('tasting-modal').classList.add('hidden');
+  }
+
+  function refreshWineViewsAfterCellarChange() {
+    persistState();
+    updateCellarChipLabel();
+    if (state.activeTab === 'wineries') renderWineryList();
+    if (state.activeTab === 'regions') renderRegionExplorerBody();
+    if (state.selected) renderSheet(state.selected);
+  }
+
   // --- WINERIES TAB ---
   function getFilteredWineries() {
     return WINERIES.filter(w => {
@@ -1800,12 +2059,22 @@
       if (state.countryFilter === 'nz' && w.country !== 'nz') return false;
       if (state.wineryRegion !== 'all' && w.region !== state.wineryRegion) return false;
       if (state.wineryFilter === 'scheduled' && (!w.days || !w.days.length)) return false;
+      if (state.wineryFilter === 'cellar') {
+        const cat = WINERY_WINE_LISTS[w.id];
+        if (!cat || !cat.wines) return false;
+        const hasAny = cat.wines.some(b => state.wineWishlist[b.id] || state.wineTastings[b.id]);
+        if (!hasAny) return false;
+      }
       if (state.wineryFilter === 'starred' && !w.starred) return false;
       if (state.wineryFilter === 'dining' && w.type !== '시음+식사 추천') return false;
       if (state.wineryFilter === 'tasting' && w.type !== '시음 전용') return false;
       if (state.winerySearch.trim()) {
         const q = state.winerySearch.trim().toLowerCase();
-        const hay = `${w.name} ${w.region} ${w.grapes} ${w.dining} ${w.note} ${w.booking}`.toLowerCase();
+        const cat = WINERY_WINE_LISTS[w.id];
+        const bottleHay = cat && cat.wines
+          ? cat.wines.map(b => `${b.name} ${b.grape} ${b.style} ${b.notes} ${b.price}`).join(' ')
+          : '';
+        const hay = `${w.name} ${w.region} ${w.grapes} ${w.dining} ${w.note} ${w.booking} ${bottleHay}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1829,8 +2098,10 @@
   function renderWineryList() {
     const list = getFilteredWineries();
     document.getElementById('winery-count-label').textContent = `${list.length}곳 표시 중 (전체 48곳)`;
+    updateCellarChipLabel();
     const wrap = document.getElementById('winery-list');
 
+    const cellarBarHtml = renderCellarSummaryCard();
     const guideHtml = state.showWineGuide
       ? (state.wineryRegion !== 'all'
           ? renderOfficialWineGuideCard(getWineGuideForRegionName(state.wineryRegion), true)
@@ -1838,12 +2109,18 @@
       : '';
 
     if (!list.length) {
-      wrap.innerHTML = `${guideHtml}<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px;">조건에 맞는 와이너리가 없습니다.</div>`;
+      const emptyMsg = state.wineryFilter === 'cellar'
+        ? '아직 위시하거나 시음 기록을 남긴 와인이 없습니다. 아래 와이너리의 "🍾 공식 와인 리스트"를 열어 ♥ 위시 또는 📝 시음 기록을 추가해 보세요!'
+        : '조건에 맞는 와이너리가 없습니다.';
+      wrap.innerHTML = `${cellarBarHtml}${guideHtml}<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px; line-height:1.55;">${emptyMsg}</div>`;
       return;
     }
 
-    wrap.innerHTML = guideHtml + list.map(w => {
+    const autoOpenCatalog = state.wineryFilter === 'cellar' || Boolean(state.winerySearch.trim());
+
+    wrap.innerHTML = cellarBarHtml + guideHtml + list.map(w => {
       const isSel = state.selected && state.selected.kind === 'winery' && state.selected.id === w.id;
+      const cat = WINERY_WINE_LISTS[w.id];
       return `
         <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusWinery('${w.id}')">
           <div class="stop-top">
@@ -1859,9 +2136,13 @@
           <p class="stop-desc" style="margin-bottom:4px;">${w.type} · ${w.grapes}${w.rating ? ` · ★ ${w.rating}` : ''}</p>
           <p class="stop-desc" style="color:var(--ink);">${w.note}</p>
           ${w.warning ? `<div class="warn-text">⚠️ ${w.warning}</div>` : ''}
+          ${cat ? renderWineryCatalogBlock(w, autoOpenCatalog, false) : ''}
           <div class="card-add-row" onclick="event.stopPropagation()">
             <span style="font-size:11.5px; color:var(--ink-muted);">${w.booking}</span>
-            <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ 일정에 추가</button>
+            <div style="display:flex; gap:6px; align-items:center;">
+              ${cat && cat.website ? `<a href="${cat.website}" target="_blank" rel="noopener noreferrer" class="ext-link">공식 ↗</a>` : ''}
+              <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ 일정에 추가</button>
+            </div>
           </div>
         </div>
       `;
@@ -2306,8 +2587,100 @@
         starred: true
       });
     },
+    toggleBottleWishlist(bottleId) {
+      const entry = BOTTLE_BY_ID[bottleId];
+      if (!entry) return;
+      if (state.wineWishlist[bottleId]) {
+        delete state.wineWishlist[bottleId];
+        showToast(`위시리스트에서 제거: ${entry.bottle.name}`);
+      } else {
+        state.wineWishlist[bottleId] = true;
+        showToast(`♥ 위시리스트 추가: ${entry.bottle.name} (${entry.bottle.price})`);
+      }
+      refreshWineViewsAfterCellarChange();
+      if (typeof syncCellarToCloud === 'function') syncCellarToCloud();
+    },
+    openTastingModal(wineryId, bottleId) {
+      openTastingModal(wineryId, bottleId);
+    },
+    async copyCellarSummary() {
+      const st = getCellarStats();
+      const ids = Array.from(new Set([...st.wishIds, ...st.noteIds]));
+      if (!ids.length) {
+        showToast('복사할 위시·시음 기록이 아직 없습니다.');
+        return;
+      }
+      const lines = [`🍷 ${VAULT_META.brandTitle || 'Travel Planner'} — 와인 위시 & WSET 시음 노트`];
+      ids.forEach((id, i) => {
+        const e = BOTTLE_BY_ID[id];
+        if (!e) return;
+        const b = e.bottle;
+        const n = state.wineTastings[id];
+        const wFlag = state.wineWishlist[id] ? '♥위시' : '';
+        const nFlag = n ? `★${n.rating} (${n.wouldBuyAgain}${Number(n.boughtQty) > 0 ? ', 구매 ' + n.boughtQty + '병/' + n.cellarLocation : ''})` : '';
+        lines.push(`${i + 1}. [${e.wineryName}] ${b.name} (${b.price}) ${[wFlag, nFlag].filter(Boolean).join(' · ')}`);
+        if (n && n.memo) lines.push(`   ↳ ${n.memo}`);
+      });
+      if (st.audTotal || st.nzdTotal) {
+        const parts = [];
+        if (st.audTotal) parts.push(`A$${st.audTotal}`);
+        if (st.nzdTotal) parts.push(`NZ$${st.nzdTotal}`);
+        lines.push(`예상 위시 예산: ${parts.join(' + ')}`);
+      }
+      const txt = lines.join('\n');
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('📋 위시·시음 노트 요약이 복사되었습니다!');
+      } catch {
+        prompt('아래 요약을 복사하세요:', txt);
+      }
+    },
     fitActiveDay
   };
+
+  // WSET Tasting Note Modal Listeners
+  const tastingForm = document.getElementById('tasting-form');
+  if (tastingForm) {
+    tastingForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!state.tastingEdit) return;
+      const { bottleId } = state.tastingEdit;
+      const entry = BOTTLE_BY_ID[bottleId];
+      state.wineTastings[bottleId] = {
+        rating: document.getElementById('tm-rating').value,
+        wouldBuyAgain: document.getElementById('tm-rebuy').value,
+        sweetness: document.getElementById('tm-sweetness').value,
+        acidity: document.getElementById('tm-acidity').value,
+        tannin: document.getElementById('tm-tannin').value,
+        body: document.getElementById('tm-body').value,
+        finish: document.getElementById('tm-finish').value,
+        boughtQty: Number(document.getElementById('tm-qty').value || 0),
+        cellarLocation: document.getElementById('tm-location').value,
+        memo: document.getElementById('tm-memo').value.trim(),
+        updatedAt: new Date().toISOString().slice(0, 10)
+      };
+      closeTastingModal();
+      refreshWineViewsAfterCellarChange();
+      if (typeof syncCellarToCloud === 'function') syncCellarToCloud();
+      showToast(`📝 시음 노트 저장 완료: ${entry ? entry.bottle.name : ''}`);
+    });
+  }
+  const tmClose = document.getElementById('tm-close');
+  const tmCancel = document.getElementById('tm-cancel');
+  const tmDelete = document.getElementById('tm-delete');
+  if (tmClose) tmClose.addEventListener('click', closeTastingModal);
+  if (tmCancel) tmCancel.addEventListener('click', closeTastingModal);
+  if (tmDelete) {
+    tmDelete.addEventListener('click', () => {
+      if (!state.tastingEdit) return;
+      const { bottleId } = state.tastingEdit;
+      delete state.wineTastings[bottleId];
+      closeTastingModal();
+      refreshWineViewsAfterCellarChange();
+      if (typeof syncCellarToCloud === 'function') syncCellarToCloud();
+      showToast('시음 기록이 삭제되었습니다.');
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // MODAL & FORM EVENT LISTENERS

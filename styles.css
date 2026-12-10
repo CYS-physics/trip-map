@@ -1113,7 +1113,7 @@ code {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
+  max-height: 310px;
   overflow-y: auto;
 }
 
@@ -1773,3 +1773,259 @@ code {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
+
+/* ===== OFFICIAL WINERY BOTTLE CATALOG & CELLAR NOTES (WSET) ===== */
+.cellar-summary-card {
+  background: linear-gradient(135deg, #fff1f2 0%, #ffffff 55%, #f0fdfa 100%);
+  border: 1px solid var(--wine-border);
+  border-radius: var(--radius-md);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.cellar-summary-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cellar-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cellar-stat-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+
+.cellar-stat-pill.wine {
+  background: var(--wine-soft);
+  border-color: var(--wine-border);
+  color: var(--wine);
+}
+
+.cellar-stat-pill.alpine {
+  background: var(--alpine-soft);
+  border-color: rgba(15, 118, 110, 0.28);
+  color: var(--alpine);
+}
+
+.wine-list-details {
+  margin-top: 8px;
+  border: 1px solid var(--wine-border);
+  border-radius: 10px;
+  background: #fffafb;
+  overflow: hidden;
+}
+
+.wine-list-details summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--wine);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--wine-soft);
+}
+
+.wine-list-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.wine-list-body {
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wine-list-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--wine-border);
+}
+
+.bottle-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bottle-card.wishlisted {
+  border-color: #f43f5e;
+  background: #fffdfd;
+}
+
+.bottle-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bottle-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.bottle-price {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--wine);
+  background: var(--wine-soft);
+  border: 1px solid var(--wine-border);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.bottle-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.style-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.style-pill.red { background: #ffe4e6; color: #9f1239; border-color: #fecdd3; }
+.style-pill.white { background: #fef9c3; color: #854d0e; border-color: #fde68a; }
+.style-pill.sparkling { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+.style-pill.rose { background: #fce7f3; color: #9d174d; border-color: #fbcfe8; }
+.style-pill.dessert { background: #ffedd5; color: #9a3412; border-color: #fed7aa; }
+
+.wset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wset-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.bottle-notes {
+  font-size: 11.8px;
+  color: var(--ink);
+  line-height: 1.48;
+}
+
+.bottle-butler {
+  font-size: 11.2px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  background: var(--surface-soft);
+  border-radius: 7px;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.user-tasting-box {
+  background: #f0fdfa;
+  border: 1px solid rgba(15, 118, 110, 0.25);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: #115e59;
+  line-height: 1.45;
+}
+
+.bottle-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+
+.bottle-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.bottle-btn:hover {
+  border-color: var(--wine);
+  color: var(--wine);
+}
+
+.bottle-btn.active-wish {
+  background: #ffe4e6;
+  border-color: #f43f5e;
+  color: #be123c;
+}
+
+.bottle-btn.active-note {
+  background: var(--alpine-soft);
+  border-color: rgba(15, 118, 110, 0.4);
+  color: var(--alpine);
+}
+
+.wset-form-box {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 11px;
+}
+
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .form-grid-3 {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
