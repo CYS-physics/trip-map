@@ -266,6 +266,7 @@
     dayStatus: saved.dayStatus || Object.fromEntries(DEFAULT_DAYS.map(d => [d.day, d.status])),
     wineWishlist: saved.wineWishlist || {},
     wineTastings: saved.wineTastings || {},
+    openCatalogIds: {},
     tastingEdit: null, // { wineryId, bottleId }
     sheetApiConnected: false,
     sheetLastSync: '',
@@ -1954,8 +1955,10 @@
     const curPrefix = cat.wines[0].currency === 'NZD' ? 'NZ$' : 'A$';
     const priceRange = prices.length ? `${curPrefix}${Math.min(...prices)}–${Math.max(...prices)}` : '';
 
+    const isOpen = defaultOpen || Boolean(state.openCatalogIds[w.id]);
+
     return `
-      <details class="wine-list-details" ${defaultOpen ? 'open' : ''} onclick="event.stopPropagation()">
+      <details class="wine-list-details" ${isOpen ? 'open' : ''} ontoggle="window.appActions.onCatalogToggle('${w.id}', this.open)" onclick="event.stopPropagation()">
         <summary>
           <span>🍾 공식 와인 리스트 & 성질 (${cat.wines.length}종${priceRange ? ' · ' + priceRange : ''})</span>
           <span style="font-size:11px; font-weight:600; color:var(--ink-muted);">
@@ -2587,9 +2590,14 @@
         starred: true
       });
     },
+    onCatalogToggle(wineryId, isOpen) {
+      if (isOpen) state.openCatalogIds[wineryId] = true;
+      else delete state.openCatalogIds[wineryId];
+    },
     toggleBottleWishlist(bottleId) {
       const entry = BOTTLE_BY_ID[bottleId];
       if (!entry) return;
+      state.openCatalogIds[entry.wineryId] = true;
       if (state.wineWishlist[bottleId]) {
         delete state.wineWishlist[bottleId];
         showToast(`위시리스트에서 제거: ${entry.bottle.name}`);
@@ -2601,6 +2609,7 @@
       if (typeof syncCellarToCloud === 'function') syncCellarToCloud();
     },
     openTastingModal(wineryId, bottleId) {
+      state.openCatalogIds[wineryId] = true;
       openTastingModal(wineryId, bottleId);
     },
     async copyCellarSummary() {
