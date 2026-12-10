@@ -89,9 +89,10 @@
       <aside class="left-pane">
         <nav class="nav-tabs" aria-label="주요 메뉴">
           <button class="nav-tab active" data-tab="itinerary">📅 일정 <span id="tab-count-days">20</span></button>
-          <button class="nav-tab" data-tab="wineries">🍷 와이너리 48</button>
-          <button class="nav-tab" data-tab="saved" id="tab-saved-label">🩷 저장맵·숙소</button>
-          <button class="nav-tab" data-tab="bookings">✅ 예약·전략</button>
+          <button class="nav-tab" data-tab="regions">🗺️ 지역별</button>
+          <button class="nav-tab" data-tab="wineries">🍷 와인 48</button>
+          <button class="nav-tab" data-tab="saved" id="tab-saved-label">🩷 저장·숙소</button>
+          <button class="nav-tab" data-tab="bookings">✅ 예약</button>
         </nav>
 
         <!-- TAB 1: ITINERARY -->
@@ -106,7 +107,27 @@
           <div id="itinerary-body" class="scroll-y"></div>
         </section>
 
-        <!-- TAB 2: WINERIES (48) -->
+        <!-- TAB 2: REGION EXPLORER (일정 무관 지역별 전체 탐색) -->
+        <section id="panel-regions" class="tab-panel hidden">
+          <div class="panel-subbar">
+            <div class="subbar-row">
+              <span class="subbar-label">일정과 상관없이 지역별 모든 장소·와이너리·숙소 보기</span>
+              <button id="btn-fit-region-explorer" class="ghost-btn">지역 지도에 맞춤</button>
+            </div>
+            <div id="region-explorer-pills" class="scroll-x"></div>
+            <div class="chip-row" id="region-cat-chips">
+              <button class="chip active" data-rcat="all">전체</button>
+              <button class="chip" data-rcat="winery">🍷 와이너리</button>
+              <button class="chip" data-rcat="food">🍽️ 맛집·카페</button>
+              <button class="chip" data-rcat="activity">🥾 관광·자연</button>
+              <button class="chip" data-rcat="stay">🏡 숙소</button>
+              <button class="chip" data-rcat="unscheduled">✨ 일정 미포함</button>
+            </div>
+          </div>
+          <div id="region-explorer-body" class="scroll-y"></div>
+        </section>
+
+        <!-- TAB 3: WINERIES (48) + OFFICIAL WINE GUIDE -->
         <section id="panel-wineries" class="tab-panel hidden">
           <div class="panel-subbar">
             <input id="winery-search" class="search-input" type="search" placeholder="와이너리명, 품종, 지역, 특징 검색..." />
@@ -119,7 +140,10 @@
             </div>
             <div class="subbar-row" style="margin:8px 0 0;">
               <span id="winery-count-label" class="subbar-label">48곳 표시 중</span>
-              <button id="btn-fit-wineries" class="ghost-btn">검색 결과 지도에 맞춤</button>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button id="btn-wine-guide-toggle" class="ghost-btn">📖 공식 와인 가이드</button>
+                <button id="btn-fit-wineries" class="ghost-btn">지도에 맞춤</button>
+              </div>
             </div>
           </div>
           <div id="winery-list" class="scroll-y"></div>

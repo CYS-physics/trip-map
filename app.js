@@ -196,7 +196,11 @@
       DAYS: DEFAULT_DAYS,
       REGIONAL_STRATEGIES,
       DEFAULT_CHECKLIST,
-      REGION_PRESETS
+      REGION_PRESETS,
+      OFFICIAL_WINE_GUIDES = {},
+      WINE_COMPARISON = [],
+      VARIETAL_PROFILES = [],
+      EXPLORER_REGIONS = []
     } = VAULT_DATA;
 
   const WINERY_BY_ID = Object.fromEntries(WINERIES.map(w => [w.id, w]));
@@ -221,6 +225,9 @@
     savedSubtab: 'somsik',
     activeDay: 2,
     overviewMode: false,
+    explorerRegion: 'melbourne',
+    explorerCat: 'all',
+    showWineGuide: true,
     mobileMode: 'split',
     mapCountry: 'au',
     mapStyleIdx: 0,
@@ -377,6 +384,7 @@
   let wineryMarkers = [];
   let stayMarkers = [];
   let savedMarkers = [];
+  let regionExplorerMarkers = [];
 
   window.gm_authFailure = function () {
     const banner = document.getElementById('map-error-banner');
@@ -429,6 +437,7 @@
     renderWineryLayer();
     renderStayLayer();
     renderSavedLayer();
+    renderRegionExplorerLayer();
   }
 
   function renderRouteLayer() {
@@ -820,6 +829,8 @@
       persistState();
       renderDayStrip();
       renderItineraryBody();
+      renderRegionExplorerPills();
+      renderRegionExplorerBody();
       renderBookingsTab();
       renderAllMapLayers();
       updateSyncIndicators();
@@ -932,6 +943,7 @@
     renderSheet(item);
     renderAllMapLayers();
     if (state.activeTab === 'itinerary') renderItineraryBody();
+    if (state.activeTab === 'regions') renderRegionExplorerBody();
     if (state.activeTab === 'wineries') renderWineryList();
     if (state.activeTab === 'saved') renderSavedList();
   }
@@ -966,6 +978,9 @@
       badges.innerHTML = b.join('');
       title.textContent = w.name;
       sub.textContent = `${w.type} · ${w.grapes}`;
+      const wGuide = getWineGuideForRegionName(w.region);
+      const matchedVarietals = getMatchedVarietalProfiles(w.grapes);
+      const officialLink = wGuide && wGuide.officialLinks && wGuide.officialLinks[0];
       body.innerHTML = `
         ${w.warning ? `<div class="warn-text" style="margin:0;">⚠️ ${w.warning}</div>` : ''}
         <div>${w.note}</div>
@@ -974,9 +989,25 @@
           <div><strong>다이닝:</strong> ${w.dining}</div>
           <div><strong>예약/영업:</strong> ${w.booking}</div>
         </div>
+        ${matchedVarietals.length || wGuide ? `
+          <div class="sheet-wine-box">
+            <strong>🍇 공식 테이스팅 & 테루아 노트${wGuide ? ' · ' + wGuide.sourceLabel : ''}</strong>
+            ${wGuide ? `<div style="margin-top:4px;">${wGuide.tagline}</div>` : ''}
+            ${matchedVarietals.map(v => `
+              <div style="margin-top:5px; padding-top:5px; border-top:1px dashed var(--wine-border);">
+                <div><strong>${v.label}</strong> · ${v.aroma}</div>
+                <div>${v.palate}</div>
+                <div style="color:var(--ink-muted); font-size:11.5px;">🍽️ ${v.pairing}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
       `;
       actions.innerHTML = `
-        <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${state.activeDay}에 추가</button>
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${state.activeDay}에 추가</button>
+          ${officialLink ? `<a href="${officialLink.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 산지 ↗</a>` : ''}
+        </div>
         <a href="${gmapsPlaceUrl(w.name, w.lat, w.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
       `;
     } else if (item.kind === 'stay') {
@@ -1300,6 +1331,454 @@
     `;
   }
 
+  // --- OFFICIAL WINE GUIDES & REGION EXPLORER ---
+  function getWineGuideForRegionName(regionName) {
+    const r = String(regionName || '');
+    if (r.includes('야라')) return OFFICIAL_WINE_GUIDES.yarra || null;
+    if (r.includes('모닝턴')) return OFFICIAL_WINE_GUIDES.mornington || null;
+    if (r.includes('벨라린') || r.includes('질롱')) return OFFICIAL_WINE_GUIDES.geelong || null;
+    if (r.includes('와이타키')) return OFFICIAL_WINE_GUIDES.waitaki || null;
+    if (r.includes('깁스턴') || r.includes('배넉번') || r.includes('크롬웰') || r.includes('와나카') || r.includes('애로우') || r.includes('헤이즈') || r.includes('센트럴')) {
+      return OFFICIAL_WINE_GUIDES.central_otago || null;
+    }
+    return null;
+  }
+
+  function getMatchedVarietalProfiles(grapesText) {
+    const g = String(grapesText || '').toLowerCase();
+    if (!g || !VARIETAL_PROFILES.length) return [];
+    const hits = [];
+    for (const v of VARIETAL_PROFILES) {
+      const k = v.key.toLowerCase();
+      const matched = g.includes(k) ||
+        (k === '피노 그리' && (g.includes('피노 그리지오') || g.includes('pinot gris') || g.includes('pinot grigio'))) ||
+        (k === '카베르네' && g.includes('카베르네')) ||
+        (k === '쉬라즈' && (g.includes('시라') || g.includes('syrah')));
+      if (matched) hits.push(v);
+      if (hits.length >= 2) break;
+    }
+    return hits;
+  }
+
+  function renderOfficialWineGuideCard(guide, defaultOpen = false) {
+    if (!guide) return '';
+    return `
+      <details class="guide-details" ${defaultOpen ? 'open' : ''}>
+        <summary>
+          <span>🍷 ${guide.name} 공식 와인 가이드</span>
+          <span style="font-size:11px; font-weight:600; color:var(--ink-muted);">${guide.sourceLabel} ▾</span>
+        </summary>
+        <div class="wine-guide-card">
+          <div>
+            <h3 class="wine-guide-title">${guide.name}</h3>
+            <p class="wine-guide-sub">${guide.tagline}</p>
+          </div>
+          <div class="wine-stat-grid">
+            ${(guide.stats || []).map(st => `
+              <div class="wine-stat-cell">
+                <span class="wine-stat-k">${st.k}</span>
+                <span class="wine-stat-v">${st.v}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div>
+            <div class="wine-section-label">🏔️ 기후 & 토양 (테루아)</div>
+            <p class="wine-block-text">${guide.climateSoil}</p>
+          </div>
+          ${guide.subregions && guide.subregions.length ? `
+            <div>
+              <div class="wine-section-label">🗺️ 세부 산지(Sub-region) 비교</div>
+              <div class="wine-subregion-list">
+                ${guide.subregions.map(sr => `
+                  <div class="wine-subregion-item">
+                    <strong>${sr.name}</strong>${sr.desc}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+          ${guide.varieties && guide.varieties.length ? `
+            <div>
+              <div class="wine-section-label">🍇 대표 품종 & 공식 테이스팅 프로필</div>
+              <div class="wine-var-list">
+                ${guide.varieties.map(v => `
+                  <div class="wine-var-row">
+                    <strong>${v.name}</strong>${v.profile}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+          ${guide.tastingTip ? `<div class="wine-tip-box">💡 <strong>셀라도어 시음 팁:</strong> ${guide.tastingTip}</div>` : ''}
+          ${guide.officialLinks && guide.officialLinks.length ? `
+            <div class="link-row">
+              ${guide.officialLinks.map(l => `<a class="ext-link" href="${l.url}" target="_blank" rel="noopener noreferrer">${l.label}</a>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+      </details>
+    `;
+  }
+
+  function renderWineComparisonHub() {
+    if (!WINE_COMPARISON.length) return '';
+    return `
+      <details class="guide-details" open>
+        <summary>
+          <span>📖 호주·뉴질랜드 공식 와인 산지 비교 & 품종 백과</span>
+          <span style="font-size:11px; font-weight:600; color:var(--ink-muted);">Wine Australia · NZ Wine ▾</span>
+        </summary>
+        <div class="wine-guide-card">
+          <div>
+            <h3 class="wine-guide-title">호주 vs 뉴질랜드 핵심 산지 한눈에 비교</h3>
+            <p class="wine-guide-sub">상단 권역 칩(야라 밸리·모닝턴·깁스턴·크롬웰 등)을 누르면 해당 산지의 공식 상세 가이드가 열립니다.</p>
+          </div>
+          <div class="wine-comp-wrap">
+            <table class="wine-comp-table">
+              <thead>
+                <tr>
+                  <th>산지</th>
+                  <th>기후 & 토양</th>
+                  <th>피노 누아 · 샤르도네 특징</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${WINE_COMPARISON.map(row => `
+                  <tr>
+                    <td><strong>${row.region}</strong></td>
+                    <td>${row.climate}<br /><span style="color:var(--ink-muted);">${row.soil}</span></td>
+                    <td><strong>피노:</strong> ${row.pinot}<br /><strong>샤르도네:</strong> ${row.chardonnay}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div>
+            <div class="wine-section-label">🍇 주요 품종 아로마 & 페어링 요약</div>
+            <div class="wine-var-list">
+              ${VARIETAL_PROFILES.slice(0, 6).map(v => `
+                <div class="wine-var-row">
+                  <strong>${v.label}</strong>
+                  향: ${v.aroma}<br />
+                  맛: ${v.palate}<br />
+                  <span style="color:var(--ink-muted);">🍽️ ${v.pairing}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          <div class="link-row">
+            <a class="ext-link" href="https://www.australianwine.com/our-places/victoria" target="_blank" rel="noopener noreferrer">Wine Australia (빅토리아 공식) ↗</a>
+            <a class="ext-link" href="https://www.nzwine.com/en/media/story/central-otago/" target="_blank" rel="noopener noreferrer">NZ Winegrowers (센트럴 오타고) ↗</a>
+            <a class="ext-link" href="https://www.centralotagowine.co/place-subregions" target="_blank" rel="noopener noreferrer">Central Otago Winegrowers ↗</a>
+            <a class="ext-link" href="https://www.nzwine.com/en/regions/waitakivalley/" target="_blank" rel="noopener noreferrer">NZ Wine (와이타키 밸리) ↗</a>
+          </div>
+        </div>
+      </details>
+    `;
+  }
+
+  function classifyPlaceToRegionId(country, regionText, nameText, lat, lng) {
+    const r = `${regionText || ''} ${nameText || ''}`;
+    if (country === 'au') {
+      if (/야라|워버튼|힐스빌|콜드스트림|야라글렌|딕슨|그루예르|Yarra|Healesville|Warburton/i.test(r)) return 'yarra';
+      if (/모닝턴|소렌토|드로마나|레드힐|메인리지|케이프|페닌슐라|크리텐든|Mornington|Sorrento|Dromana|Crittenden|Peninsula|Alba/i.test(r)) return 'mornington';
+      if (/그레이트\s*오션|벨라린|질롱|12사도|로크아드|아폴로|토키|Bellarine|Geelong|Great Ocean|Lorne|Apollo/i.test(r)) return 'gor';
+      if (/시드니|남호주|애들레이드|서호주|Sydney|Adelaide|Perth|SYD/i.test(r)) return 'au-other';
+      if (typeof lat === 'number' && lat > -35.5) return 'au-other';
+      return 'melbourne';
+    }
+    if (/깁스턴|Gibbston|Kinross|Brennan|Mt Rosa|Mount Edward|Chard Farm/i.test(r)) return 'gibbston';
+    if (/크롬웰|배넉번|벤디고|클라이드|로우번|피사|Cromwell|Bannockburn|Bendigo|Felton|Carrick|Burn Cottage|Mt Difficulty|Te Kano|Cloudy Bay|Quartz Reef|Misha/i.test(r)) return 'cromwell';
+    if (/와나카|카드로너|Wanaka|Cardrona|Rippon|Maude|Roys Peak/i.test(r)) return 'wanaka';
+    if (/마운트\s*쿡|테카포|푸카키|와이타키|후커|타스만|Mt Cook|Tekapo|Pukaki|Waitaki|Hooker|Tasman|Ostler|Kurow/i.test(r)) return 'mtcook-tekapo';
+    if (/피오르드|더니든|카이코우라|말보로|Milford|Fiordland|Dunedin|Kaikoura|Marlborough/i.test(r)) return 'nz-other';
+    return 'queenstown';
+  }
+
+  function getVisibleExplorerRegions() {
+    return EXPLORER_REGIONS.filter(reg => state.countryFilter === 'all' || reg.country === state.countryFilter);
+  }
+
+  function isNearPoint(a, b, tol = 0.0028) {
+    return Math.abs(a.lat - b.lat) < tol && Math.abs(a.lng - b.lng) < tol;
+  }
+
+  function getScheduledDaysForWinery(wineryId) {
+    const days = [];
+    state.days.forEach(d => {
+      if (d.stops.some(s => s.wineryId === wineryId)) days.push(d.day);
+    });
+    return days;
+  }
+
+  function getItemsForExplorerRegion(regionId) {
+    const items = [];
+    const seenPoints = [];
+
+    // 1. Wineries in this region
+    WINERIES.forEach(w => {
+      const rid = classifyPlaceToRegionId(w.country, w.region, w.name, w.lat, w.lng);
+      if (rid !== regionId) return;
+      const liveDays = getScheduledDaysForWinery(w.id);
+      const schedDays = liveDays.length ? liveDays : (w.days || []);
+      items.push({
+        uid: `w:${w.id}`,
+        source: 'winery',
+        cat: 'winery',
+        id: w.id,
+        country: w.country,
+        name: w.name,
+        sub: `${w.type} · ${w.grapes}${w.rating ? ' · ★ ' + w.rating : ''}`,
+        desc: w.note,
+        extra: `${w.price} · ${w.booking}`,
+        warning: w.warning || '',
+        lat: w.lat,
+        lng: w.lng,
+        starred: !!w.starred,
+        booked: !!w.booked,
+        scheduledDays: schedDays,
+        raw: w
+      });
+      seenPoints.push({ lat: w.lat, lng: w.lng, name: w.name.toLowerCase() });
+    });
+
+    // 2. Stays in this region
+    STAYS.forEach(st => {
+      const rid = classifyPlaceToRegionId(st.country, st.region, st.name, st.lat, st.lng);
+      if (rid !== regionId) return;
+      const mDays = [];
+      state.days.forEach(d => {
+        if (d.stops.some(s => isNearPoint(s, st, 0.002))) mDays.push(d.day);
+      });
+      items.push({
+        uid: `st:${st.id}`,
+        source: 'stay',
+        cat: 'stay',
+        id: st.id,
+        country: st.country,
+        name: st.name,
+        sub: `${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'} · ${st.days}${st.rating ? ' · ★ ' + st.rating : ''}`,
+        desc: st.note,
+        extra: st.address,
+        warning: '',
+        lat: st.lat,
+        lng: st.lng,
+        starred: false,
+        booked: !!st.confirmed,
+        scheduledDays: mDays,
+        raw: st
+      });
+      seenPoints.push({ lat: st.lat, lng: st.lng, name: st.name.toLowerCase() });
+    });
+
+    // 3. Saved Google Maps places in this region (deduplicated against wineries/stays)
+    SAVED_PLACES.forEach(p => {
+      const rid = classifyPlaceToRegionId(p.country, p.region, p.name, p.lat, p.lng);
+      if (rid !== regionId) return;
+      const dup = seenPoints.some(sp => isNearPoint(sp, p, 0.002));
+      if (dup) return;
+      const mappedCat = p.cat === '와이너리(추가)' ? 'winery'
+        : (p.cat === '맛집·카페·바' ? 'food' : 'activity');
+      const liveDays = [];
+      state.days.forEach(d => {
+        if (d.stops.some(s => isNearPoint(s, p, 0.002))) liveDays.push(d.day);
+      });
+      const schedDays = liveDays.length ? liveDays : (p.day ? [p.day] : []);
+      items.push({
+        uid: `sv:${p.id}`,
+        source: 'saved',
+        cat: mappedCat,
+        id: p.id,
+        country: p.country,
+        name: p.name,
+        sub: `${p.region} · ${p.type}${p.rating ? ' · ★ ' + p.rating : ''}`,
+        desc: p.personalNote || p.address || '',
+        extra: p.address || '',
+        warning: '',
+        lat: p.lat,
+        lng: p.lng,
+        starred: true,
+        booked: false,
+        scheduledDays: schedDays,
+        raw: p
+      });
+      seenPoints.push({ lat: p.lat, lng: p.lng, name: p.name.toLowerCase() });
+    });
+
+    // 4. Unique itinerary stops in this region not already listed above
+    state.days.forEach(d => {
+      d.stops.forEach(s => {
+        if (s.wineryId) return;
+        const stopCountry = d.country === 'both' ? (s.lng < 160 ? 'au' : 'nz') : d.country;
+        const rid = classifyPlaceToRegionId(stopCountry, d.region, s.name, s.lat, s.lng);
+        if (rid !== regionId) return;
+        if (seenPoints.some(sp => isNearPoint(sp, s, 0.0025))) return;
+        const mappedCat = s.kind === 'stay' ? 'stay'
+          : (s.kind === 'food' ? 'food'
+            : (s.kind === 'winery' ? 'winery' : 'activity'));
+        items.push({
+          uid: `stop:${d.day}:${s.id}`,
+          source: 'stop',
+          cat: mappedCat,
+          id: s.id,
+          dayNum: d.day,
+          country: stopCountry,
+          name: s.name,
+          sub: `Day ${d.day} (${d.date}) · ${s.time || ''}`,
+          desc: s.detail || '',
+          extra: d.region,
+          warning: '',
+          lat: s.lat,
+          lng: s.lng,
+          starred: !!s.starred,
+          booked: !!s.booked,
+          scheduledDays: [d.day],
+          raw: s
+        });
+        seenPoints.push({ lat: s.lat, lng: s.lng, name: s.name.toLowerCase() });
+      });
+    });
+
+    return items;
+  }
+
+  function getFilteredRegionExplorerItems() {
+    const all = getItemsForExplorerRegion(state.explorerRegion);
+    if (state.explorerCat === 'all') return all;
+    if (state.explorerCat === 'unscheduled') return all.filter(it => !it.scheduledDays.length);
+    return all.filter(it => it.cat === state.explorerCat);
+  }
+
+  function renderRegionExplorerPills() {
+    const wrap = document.getElementById('region-explorer-pills');
+    if (!wrap) return;
+    const regs = getVisibleExplorerRegions();
+    if (regs.length && !regs.some(r => r.id === state.explorerRegion)) {
+      state.explorerRegion = regs[0].id;
+    }
+    wrap.innerHTML = regs.map(reg => {
+      const count = getItemsForExplorerRegion(reg.id).length;
+      const active = reg.id === state.explorerRegion;
+      return `
+        <button class="chip ${active ? 'active' : ''}" onclick="window.appActions.selectExplorerRegion('${reg.id}')">
+          ${reg.country === 'au' ? '🇦🇺' : '🇳🇿'} ${reg.short} <span style="opacity:0.78;">${count}</span>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderRegionExplorerLayer() {
+    clearMarkerList(regionExplorerMarkers);
+    if (!map || state.activeTab !== 'regions') return;
+    const items = getFilteredRegionExplorerItems();
+    items.forEach(it => {
+      if (it.source !== 'stop') return; // winery/stay/saved are already rendered by their own layers
+      const isSel = state.selected && state.selected.id === it.id;
+      const color = it.cat === 'food' ? '#be185d' : (it.cat === 'stay' ? '#15803d' : '#0f766e');
+      const m = new google.maps.Marker({
+        position: { lat: it.lat, lng: it.lng },
+        map,
+        title: `${it.name} (Day ${it.dayNum})`,
+        icon: makeDotIcon(color, isSel ? 18 : 13, isSel ? '#1c1917' : '#ffffff'),
+        zIndex: isSel ? 950 : 280
+      });
+      m.addListener('click', () => window.appActions.focusStop(it.dayNum, it.id));
+      regionExplorerMarkers.push(m);
+    });
+  }
+
+  function renderRegionExplorerBody() {
+    const wrap = document.getElementById('region-explorer-body');
+    if (!wrap) return;
+    const reg = EXPLORER_REGIONS.find(r => r.id === state.explorerRegion) || getVisibleExplorerRegions()[0];
+    if (!reg) return;
+
+    const allItems = getItemsForExplorerRegion(reg.id);
+    const list = getFilteredRegionExplorerItems();
+    const counts = {
+      winery: allItems.filter(x => x.cat === 'winery').length,
+      food: allItems.filter(x => x.cat === 'food').length,
+      activity: allItems.filter(x => x.cat === 'activity').length,
+      stay: allItems.filter(x => x.cat === 'stay').length
+    };
+    const wineGuide = reg.wineGuideId ? OFFICIAL_WINE_GUIDES[reg.wineGuideId] : null;
+
+    const catBadge = (cat) => {
+      if (cat === 'winery') return '<span class="badge badge-wine">🍷 와이너리</span>';
+      if (cat === 'food') return '<span class="badge badge-saved">🍽️ 맛집·카페</span>';
+      if (cat === 'stay') return '<span class="badge badge-done">🏡 숙소</span>';
+      return '<span class="badge badge-alpine">🥾 관광·자연</span>';
+    };
+
+    const clickExpr = (it) => {
+      if (it.source === 'winery') return `window.appActions.focusWinery('${it.id}')`;
+      if (it.source === 'stay') return `window.appActions.focusStay('${it.id}')`;
+      if (it.source === 'saved') return `window.appActions.focusSaved('${it.id}')`;
+      return `window.appActions.focusStop(${it.dayNum}, '${it.id}')`;
+    };
+
+    const addExpr = (it) => {
+      if (it.source === 'winery') return `window.appActions.openAddFromWinery('${it.id}')`;
+      if (it.source === 'stay') return `window.appActions.openAddFromStay('${it.id}')`;
+      if (it.source === 'saved') return `window.appActions.openAddFromSaved('${it.id}')`;
+      return `window.appActions.goToDay(${it.dayNum})`;
+    };
+
+    wrap.innerHTML = `
+      <div class="region-summary-card">
+        <div class="region-summary-head">
+          <div>
+            <h2 class="region-summary-title">${reg.country === 'au' ? '🇦🇺' : '🇳🇿'} ${reg.name}</h2>
+            <p class="region-summary-vibe">${reg.vibe}</p>
+          </div>
+          <span class="badge badge-neutral">총 ${allItems.length}곳</span>
+        </div>
+        <div class="region-stat-pills">
+          ${counts.winery ? `<span class="badge badge-wine">🍷 와이너리 ${counts.winery}</span>` : ''}
+          ${counts.food ? `<span class="badge badge-saved">🍽️ 맛집·카페 ${counts.food}</span>` : ''}
+          ${counts.activity ? `<span class="badge badge-alpine">🥾 관광·자연 ${counts.activity}</span>` : ''}
+          ${counts.stay ? `<span class="badge badge-done">🏡 숙소 ${counts.stay}</span>` : ''}
+        </div>
+      </div>
+
+      ${wineGuide ? renderOfficialWineGuideCard(wineGuide, false) : ''}
+
+      <div class="section-head">
+        <span>지역 장소 목록 (${list.length}곳 표시 중)</span>
+      </div>
+
+      ${!list.length
+        ? `<div class="card" style="text-align:center; color:var(--ink-muted); font-size:13px;">선택한 카테고리에 해당하는 장소가 이 지역에 없습니다.</div>`
+        : list.map(it => {
+            const isSel = state.selected && state.selected.id === it.id;
+            return `
+              <div class="item-card ${isSel ? 'selected' : ''}" onclick="${clickExpr(it)}">
+                <div class="stop-top">
+                  <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                    ${catBadge(it.cat)}
+                    ${it.scheduledDays.length
+                      ? `<span class="badge badge-wine">Day ${it.scheduledDays.join(',')} 포함</span>`
+                      : `<span class="badge badge-neutral">일정 미배정</span>`}
+                    ${it.starred ? `<span class="badge badge-saved">🩷 맵저장</span>` : ''}
+                    ${it.booked ? `<span class="badge badge-done">예약완료</span>` : ''}
+                  </div>
+                </div>
+                <div class="stop-name">${it.name}</div>
+                <p class="stop-desc" style="margin-bottom:4px;">${it.sub}</p>
+                ${it.desc ? `<p class="stop-desc" style="color:var(--ink);">${it.desc}</p>` : ''}
+                ${it.warning ? `<div class="warn-text">⚠️ ${it.warning}</div>` : ''}
+                <div class="card-add-row" onclick="event.stopPropagation()">
+                  <span style="font-size:11.5px; color:var(--ink-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${it.extra || ''}</span>
+                  <button class="ghost-btn" onclick="${addExpr(it)}">
+                    ${it.source === 'stop' ? `Day ${it.dayNum} 보기 →` : '+ 일정에 추가'}
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+    `;
+  }
+
   // --- WINERIES TAB ---
   function getFilteredWineries() {
     return WINERIES.filter(w => {
@@ -1338,12 +1817,18 @@
     document.getElementById('winery-count-label').textContent = `${list.length}곳 표시 중 (전체 48곳)`;
     const wrap = document.getElementById('winery-list');
 
+    const guideHtml = state.showWineGuide
+      ? (state.wineryRegion !== 'all'
+          ? renderOfficialWineGuideCard(getWineGuideForRegionName(state.wineryRegion), true)
+          : renderWineComparisonHub())
+      : '';
+
     if (!list.length) {
-      wrap.innerHTML = `<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px;">조건에 맞는 와이너리가 없습니다.</div>`;
+      wrap.innerHTML = `${guideHtml}<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px;">조건에 맞는 와이너리가 없습니다.</div>`;
       return;
     }
 
-    wrap.innerHTML = list.map(w => {
+    wrap.innerHTML = guideHtml + list.map(w => {
       const isSel = state.selected && state.selected.kind === 'winery' && state.selected.id === w.id;
       return `
         <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusWinery('${w.id}')">
@@ -1554,14 +2039,24 @@
     document.querySelectorAll('[data-wfilter]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.wfilter === state.wineryFilter);
     });
+    document.querySelectorAll('[data-rcat]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.rcat === state.explorerCat);
+    });
     document.querySelectorAll('[data-mob]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.mob === state.mobileMode);
     });
 
     document.getElementById('panel-itinerary').classList.toggle('hidden', state.activeTab !== 'itinerary');
+    const regPanel = document.getElementById('panel-regions');
+    if (regPanel) regPanel.classList.toggle('hidden', state.activeTab !== 'regions');
     document.getElementById('panel-wineries').classList.toggle('hidden', state.activeTab !== 'wineries');
     document.getElementById('panel-saved').classList.toggle('hidden', state.activeTab !== 'saved');
     document.getElementById('panel-bookings').classList.toggle('hidden', state.activeTab !== 'bookings');
+
+    const guideBtn = document.getElementById('btn-wine-guide-toggle');
+    if (guideBtn) {
+      guideBtn.textContent = state.showWineGuide ? '📖 공식 와인 가이드 ▾' : '📖 공식 와인 가이드';
+    }
 
     const ws = document.getElementById('workspace');
     ws.classList.remove('mob-map', 'mob-list');
@@ -1570,6 +2065,21 @@
 
     if (map && typeof google !== 'undefined') {
       setTimeout(() => google.maps.event.trigger(map, 'resize'), 60);
+    }
+  }
+
+  function fitRegionExplorer() {
+    const reg = EXPLORER_REGIONS.find(r => r.id === state.explorerRegion);
+    const items = getFilteredRegionExplorerItems();
+    if (reg) {
+      state.mapCountry = reg.country;
+      updateSwitchCountryBtn();
+    }
+    if (items.length) {
+      fitPoints(items, reg && reg.zoom ? Math.min(reg.zoom + 1, 14) : 13);
+    } else if (reg && map) {
+      map.panTo(reg.center);
+      map.setZoom(reg.zoom);
     }
   }
 
@@ -1586,6 +2096,16 @@
       renderItineraryBody();
       renderAllMapLayers();
       fitActiveDay();
+    },
+    selectExplorerRegion(regionId) {
+      state.explorerRegion = regionId;
+      state.explorerCat = 'all';
+      closeSheet();
+      updateUIState();
+      renderRegionExplorerPills();
+      renderRegionExplorerBody();
+      renderAllMapLayers();
+      fitRegionExplorer();
     },
     openDayFromOverview(dayNum) {
       state.overviewMode = false;
@@ -1997,12 +2517,15 @@
       renderRegionJumpBar();
       renderDayStrip();
       renderItineraryBody();
+      renderRegionExplorerPills();
+      renderRegionExplorerBody();
       renderWineryRegionChips();
       renderWineryList();
       renderSavedList();
       renderBookingsTab();
       renderAllMapLayers();
-      if (state.countryFilter === 'au') window.appActions.jumpRegion('au-all');
+      if (state.activeTab === 'regions') fitRegionExplorer();
+      else if (state.countryFilter === 'au') window.appActions.jumpRegion('au-all');
       else if (state.countryFilter === 'nz') window.appActions.jumpRegion('nz-all');
       else fitActiveDay();
     });
@@ -2013,7 +2536,11 @@
       state.activeTab = btn.dataset.tab;
       updateUIState();
       renderAllMapLayers();
-      if (state.activeTab === 'wineries') {
+      if (state.activeTab === 'regions') {
+        renderRegionExplorerPills();
+        renderRegionExplorerBody();
+        fitRegionExplorer();
+      } else if (state.activeTab === 'wineries') {
         renderWineryRegionChips();
         renderWineryList();
       } else if (state.activeTab === 'saved') {
@@ -2027,6 +2554,29 @@
       }
     });
   });
+
+  document.querySelectorAll('[data-rcat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.explorerCat = btn.dataset.rcat;
+      updateUIState();
+      renderRegionExplorerBody();
+      renderRegionExplorerLayer();
+    });
+  });
+
+  const btnFitRegionExplorer = document.getElementById('btn-fit-region-explorer');
+  if (btnFitRegionExplorer) {
+    btnFitRegionExplorer.addEventListener('click', fitRegionExplorer);
+  }
+
+  const btnWineGuideToggle = document.getElementById('btn-wine-guide-toggle');
+  if (btnWineGuideToggle) {
+    btnWineGuideToggle.addEventListener('click', () => {
+      state.showWineGuide = !state.showWineGuide;
+      updateUIState();
+      renderWineryList();
+    });
+  }
 
   document.querySelectorAll('[data-savedsub]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -2086,7 +2636,9 @@
   });
 
   document.getElementById('btn-fit-active').addEventListener('click', () => {
-    if (state.activeTab === 'wineries') {
+    if (state.activeTab === 'regions') {
+      fitRegionExplorer();
+    } else if (state.activeTab === 'wineries') {
       const list = getFilteredWineries();
       if (list.length) fitPoints(list, 12);
     } else if (state.activeTab === 'saved' && state.savedSubtab === 'stays') {
@@ -2119,6 +2671,8 @@
   renderRegionJumpBar();
   renderDayStrip();
   renderItineraryBody();
+  renderRegionExplorerPills();
+  renderRegionExplorerBody();
   renderWineryRegionChips();
   renderWineryList();
   renderSavedCatChips();
