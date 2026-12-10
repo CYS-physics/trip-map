@@ -1030,6 +1030,7 @@
       if (w.starred) b.push(`<span class="badge badge-saved">🩷 ${SAVED_LABEL}</span>`);
       if (w.booked) b.push(`<span class="badge badge-done">예약완료</span>`);
       if (w.days && w.days.length) b.push(`<span class="badge badge-alpine">Day ${w.days.join(', ')}</span>`);
+      else if (w.recommendedDays && w.recommendedDays.length) b.push(`<span class="badge badge-alpine">✨ Day ${w.recommendedDays.join('·')} 동선 추천</span>`);
       badges.innerHTML = b.join('');
       title.textContent = w.name;
       sub.textContent = `${w.type} · ${w.grapes}`;
@@ -1037,6 +1038,7 @@
       const matchedVarietals = getMatchedVarietalProfiles(w.grapes);
       const officialLink = wGuide && wGuide.officialLinks && wGuide.officialLinks[0];
       const wCat = WINERY_WINE_LISTS[w.id];
+      const targetAddDay = (w.recommendedDays && w.recommendedDays[0]) || state.activeDay;
       body.innerHTML = `
         ${w.warning ? `<div class="warn-text" style="margin:0;">⚠️ ${w.warning}</div>` : ''}
         <div>${w.note}</div>
@@ -1062,7 +1064,7 @@
       `;
       actions.innerHTML = `
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
-          <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${state.activeDay}에 추가</button>
+          <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${targetAddDay}에 추가</button>
           ${wCat && wCat.website ? `<a href="${wCat.website}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 홈페이지 ↗</a>` : (officialLink ? `<a href="${officialLink.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 산지 ↗</a>` : '')}
         </div>
         <a href="${gmapsPlaceUrl(w.name, w.lat, w.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
@@ -1816,7 +1818,9 @@
                     ${catBadge(it.cat)}
                     ${it.scheduledDays.length
                       ? `<span class="badge badge-wine">Day ${it.scheduledDays.join(',')} 포함</span>`
-                      : `<span class="badge badge-neutral">일정 미배정</span>`}
+                      : (it.raw && it.raw.recommendedDays && it.raw.recommendedDays.length
+                          ? `<span class="badge badge-alpine">✨ Day ${it.raw.recommendedDays.join('·')} 동선 추천</span>`
+                          : `<span class="badge badge-neutral">일정 미배정</span>`)}
                     ${it.starred ? `<span class="badge badge-saved">🩷 맵저장</span>` : ''}
                     ${it.booked ? `<span class="badge badge-done">예약완료</span>` : ''}
                   </div>
@@ -1989,9 +1993,9 @@
       <div class="cellar-summary-card">
         <div class="cellar-summary-top">
           <div>
-            <strong style="font-size:13px; color:var(--wine);">🍾 방문 와이너리 공식 리스트 & Cellar Notes</strong>
+            <strong style="font-size:13px; color:var(--wine);">🍾 공식 와인 리스트 & Cellar Notes</strong>
             <div style="font-size:11.5px; color:var(--ink-secondary); margin-top:2px;">
-              일정 포함 ${totalWineriesCataloged}곳 · 공식 와인 ${totalBottlesCataloged}종(가격·WSET 성질·음용적기·페어링) 탑재
+              공식 리스트 탑재 ${totalWineriesCataloged}곳 · 와인 ${totalBottlesCataloged}종(가격·WSET 성질·음용적기·페어링)
             </div>
           </div>
           ${hasActivity ? `
@@ -2062,6 +2066,7 @@
       if (state.countryFilter === 'nz' && w.country !== 'nz') return false;
       if (state.wineryRegion !== 'all' && w.region !== state.wineryRegion) return false;
       if (state.wineryFilter === 'scheduled' && (!w.days || !w.days.length)) return false;
+      if (state.wineryFilter === 'recommended' && !w.isNewRouteRec) return false;
       if (state.wineryFilter === 'cellar') {
         const cat = WINERY_WINE_LISTS[w.id];
         if (!cat || !cat.wines) return false;
@@ -2100,7 +2105,7 @@
 
   function renderWineryList() {
     const list = getFilteredWineries();
-    document.getElementById('winery-count-label').textContent = `${list.length}곳 표시 중 (전체 48곳)`;
+    document.getElementById('winery-count-label').textContent = `${list.length}곳 표시 중 (전체 ${WINERIES.length}곳)`;
     updateCellarChipLabel();
     const wrap = document.getElementById('winery-list');
 
@@ -2124,12 +2129,16 @@
     wrap.innerHTML = cellarBarHtml + guideHtml + list.map(w => {
       const isSel = state.selected && state.selected.kind === 'winery' && state.selected.id === w.id;
       const cat = WINERY_WINE_LISTS[w.id];
+      const recBadge = !w.days.length && w.recommendedDays && w.recommendedDays.length
+        ? `<span class="badge badge-alpine">✨ Day ${w.recommendedDays.join('·')} 동선 추천</span>`
+        : '';
       return `
         <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusWinery('${w.id}')">
           <div class="stop-top">
             <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
               <span style="font-size:12px; font-weight:600; color:var(--ink-secondary);">${w.country === 'au' ? '🇦🇺' : '🇳🇿'} ${w.region}</span>
               ${w.days.length ? `<span class="badge badge-wine">Day ${w.days.join(',')}</span>` : ''}
+              ${recBadge}
               ${w.starred ? `<span class="badge badge-saved">🩷 맵저장</span>` : ''}
               ${w.booked ? `<span class="badge badge-done">예약완료</span>` : ''}
             </div>
@@ -2144,7 +2153,7 @@
             <span style="font-size:11.5px; color:var(--ink-muted);">${w.booking}</span>
             <div style="display:flex; gap:6px; align-items:center;">
               ${cat && cat.website ? `<a href="${cat.website}" target="_blank" rel="noopener noreferrer" class="ext-link">공식 ↗</a>` : ''}
-              <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ 일정에 추가</button>
+              <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ ${w.recommendedDays && w.recommendedDays.length && !w.days.length ? 'Day ' + w.recommendedDays[0] + ' 추가' : '일정에 추가'}</button>
             </div>
           </div>
         </div>
@@ -2548,7 +2557,7 @@
       const w = WINERY_BY_ID[wineryId];
       if (!w) return;
       openPlaceModal({
-        dayNum: (w.days && w.days[0]) || state.activeDay,
+        dayNum: (w.days && w.days[0]) || (w.recommendedDays && w.recommendedDays[0]) || state.activeDay,
         time: '14:00',
         name: w.name,
         kind: 'winery',
