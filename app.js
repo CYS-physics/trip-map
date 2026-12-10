@@ -1,0 +1,2133 @@
+// =============================================================================
+// Private Travel Planner — AES-256-GCM Encrypted Vault + Google Maps + Sheets Sync
+// =============================================================================
+(function () {
+  const SESSION_KEY_STORAGE = 'trip_map_vault_key_v1';
+  let cachedVault = null;
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToB64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  async function fetchVault() {
+    if (cachedVault) return cachedVault;
+    const res = await fetch('./vault.enc.json?v=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('암호화 데이터를 불러오지 못했습니다.');
+    cachedVault = await res.json();
+    return cachedVault;
+  }
+
+  async function deriveAesKeyFromPassword(password, saltBytes, iterations) {
+    const enc = new TextEncoder();
+    const keyMaterial = await window.crypto.subtle.importKey(
+      'raw',
+      enc.encode(password),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return window.crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      true,
+      ['decrypt']
+    );
+  }
+
+  async function decryptWithAesKey(vault, aesKey) {
+    const iv = b64ToBytes(vault.iv);
+    const ct = b64ToBytes(vault.ct);
+    const plainBuf = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, ct);
+    const dec = new TextDecoder();
+    return JSON.parse(dec.decode(plainBuf));
+  }
+
+  function loadGoogleMapsApi(apiKey) {
+    if (window.google && window.google.maps) {
+      if (typeof window.initHojillandMap === 'function') window.initHojillandMap();
+      return;
+    }
+    if (document.getElementById('gmaps-dynamic-sdk')) return;
+    const s = document.createElement('script');
+    s.id = 'gmaps-dynamic-sdk';
+    s.async = true;
+    s.defer = true;
+    s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(apiKey) + '&callback=initHojillandMap&language=ko&region=KR';
+    s.onerror = function () {
+      const banner = document.getElementById('map-error-banner');
+      if (banner) banner.classList.remove('hidden');
+    };
+    document.head.appendChild(s);
+  }
+
+  function hydrateBrandAndLinks(meta) {
+    document.title = meta.pageTitle || 'Travel Planner';
+    const setText = (id, val) => { const el = document.getElementById(id); if (el && val) el.textContent = val; };
+    const setHref = (id, val) => { const el = document.getElementById(id); if (el && val) el.href = val; };
+    setText('brand-title', meta.brandTitle);
+    setText('brand-sub', meta.brandSub);
+    setText('tab-saved-label', '🩷 ' + (meta.savedLabel || '저장맵') + '·숙소');
+    setText('subtab-somsik', '🩷 ' + (meta.savedLabel || '저장맵') + ' 저장 장소');
+    setText('layer-saved', '🩷 ' + (meta.savedLabel || '저장맵') + ' 저장');
+    setText('legend-saved-label', (meta.savedLabel || '저장맵') + '🩷');
+    setHref('link-saved-maps', meta.savedMapsListUrl);
+    setHref('link-map-error-maps', meta.savedMapsListUrl);
+    setHref('link-gsheet', meta.spreadsheetUrl);
+  }
+
+  function showUnlockedApp(payload) {
+    hydrateBrandAndLinks(payload.meta);
+    document.getElementById('lock-screen').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    bootPlanner(payload.data, payload.meta);
+    loadGoogleMapsApi(payload.meta.mapsApiKey);
+  }
+
+  async function initVaultGate() {
+    const lockScreen = document.getElementById('lock-screen');
+    const form = document.getElementById('lock-form');
+    const input = document.getElementById('lock-password');
+    const toggleBtn = document.getElementById('lock-toggle-vis');
+    const rememberCb = document.getElementById('lock-remember-cb');
+    const errEl = document.getElementById('lock-error');
+    const submitBtn = document.getElementById('lock-submit');
+
+    if (!window.crypto || !window.crypto.subtle) {
+      errEl.textContent = '이 브라우저는 Web Crypto 암호화를 지원하지 않습니다. Safari 또는 Chrome에서 열어주세요.';
+      errEl.classList.remove('hidden');
+      submitBtn.disabled = true;
+      return;
+    }
+
+    toggleBtn.addEventListener('click', () => {
+      const isPwd = input.type === 'password';
+      input.type = isPwd ? 'text' : 'password';
+      toggleBtn.textContent = isPwd ? '🙈' : '👁️';
+      input.focus();
+    });
+
+    // Try instant auto-unlock from remembered session key
+    try {
+      const savedKeyB64 = localStorage.getItem(SESSION_KEY_STORAGE);
+      if (savedKeyB64) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = '자동 로그인 중...';
+        const vault = await fetchVault();
+        const rawBytes = b64ToBytes(savedKeyB64);
+        const aesKey = await window.crypto.subtle.importKey('raw', rawBytes, { name: 'AES-GCM' }, false, ['decrypt']);
+        const payload = await decryptWithAesKey(vault, aesKey);
+        showUnlockedApp(payload);
+        return;
+      }
+    } catch {
+      try { localStorage.removeItem(SESSION_KEY_STORAGE); } catch {}
+      submitBtn.disabled = false;
+      submitBtn.textContent = '잠금 해제';
+    }
+
+    // Prefetch vault in background
+    fetchVault().catch(() => {});
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pwd = input.value.trim();
+      if (!pwd) return;
+      errEl.classList.add('hidden');
+      submitBtn.disabled = true;
+      submitBtn.textContent = '복호화 중...';
+
+      try {
+        const vault = await fetchVault();
+        const aesKey = await deriveAesKeyFromPassword(pwd, b64ToBytes(vault.salt), vault.iter || 600000);
+        const payload = await decryptWithAesKey(vault, aesKey);
+
+        if (rememberCb.checked) {
+          try {
+            const exported = await window.crypto.subtle.exportKey('raw', aesKey);
+            localStorage.setItem(SESSION_KEY_STORAGE, bytesToB64(new Uint8Array(exported)));
+          } catch {}
+        } else {
+          try { localStorage.removeItem(SESSION_KEY_STORAGE); } catch {}
+        }
+
+        input.value = '';
+        showUnlockedApp(payload);
+      } catch (err) {
+        errEl.textContent = '비밀번호가 올바르지 않습니다. 다시 확인해 주세요.';
+        errEl.classList.remove('hidden');
+        input.classList.remove('shake');
+        void input.offsetWidth;
+        input.classList.add('shake');
+        input.select();
+        submitBtn.disabled = false;
+        submitBtn.textContent = '잠금 해제';
+      }
+    });
+
+    if (lockScreen && !lockScreen.classList.contains('hidden')) {
+      setTimeout(() => { try { input.focus(); } catch {} }, 120);
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', initVaultGate);
+
+  function bootPlanner(VAULT_DATA, VAULT_META) {
+    const SAVED_LABEL = VAULT_META.savedLabel || '저장맵';
+    const SAVED_LIST_NAME = VAULT_META.savedListName || '저장 목록';
+    const EXPORT_PREFIX = VAULT_META.exportFileName || 'travel_itinerary';
+    const APPS_SCRIPT_URL = VAULT_META.appsScriptUrl || '';
+    const API_TOKEN = VAULT_META.apiToken || '';
+    const APPS_SCRIPT_CODE = VAULT_META.codeGs || '';
+
+    const {
+      WINERIES,
+      STAYS,
+      SAVED_PLACES,
+      DAYS: DEFAULT_DAYS,
+      REGIONAL_STRATEGIES,
+      DEFAULT_CHECKLIST,
+      REGION_PRESETS
+    } = VAULT_DATA;
+
+  const WINERY_BY_ID = Object.fromEntries(WINERIES.map(w => [w.id, w]));
+  const STORAGE_KEY = 'trip_map_planner_state_v4';
+
+  function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function loadSaved() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); }
+    catch { return {}; }
+  }
+  const saved = loadSaved();
+
+  const state = {
+    days: Array.isArray(saved.days) && saved.days.length === DEFAULT_DAYS.length
+      ? saved.days
+      : deepClone(DEFAULT_DAYS),
+    countryFilter: 'all',
+    activeTab: 'itinerary',
+    savedSubtab: 'somsik',
+    activeDay: 2,
+    overviewMode: false,
+    mobileMode: 'split',
+    mapCountry: 'au',
+    mapStyleIdx: 0,
+    layers: {
+      route: true,
+      wineries: true,
+      stays: true,
+      saved: true
+    },
+    winerySearch: '',
+    wineryRegion: 'all',
+    wineryFilter: null,
+    savedSearch: '',
+    savedCat: 'all',
+    selected: null,
+    checklist: saved.checklist || Object.fromEntries(DEFAULT_CHECKLIST.map(c => [c.id, c.done])),
+    dayStatus: saved.dayStatus || Object.fromEntries(DEFAULT_DAYS.map(d => [d.day, d.status])),
+    sheetApiConnected: false,
+    sheetLastSync: '',
+    hasUnsavedExcel: false,
+    // Place modal & map-pick state
+    modalEdit: null, // null for add, { dayNum, stopId } for edit
+    modalMeta: {},   // { wineryId, starred, booked }
+    pickingOnMap: false,
+    // Drag-and-drop state
+    dragSource: null // { dayNum, index }
+  };
+
+  let localFileHandle = null; // File System Access API handle for live .xlsx writes
+  let toastTimer = null;
+
+  function persistState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        days: state.days,
+        checklist: state.checklist,
+        dayStatus: state.dayStatus
+      }));
+    } catch {}
+  }
+
+  function showToast(msg, duration = 2600) {
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), duration);
+  }
+
+  function getDay(dayNum) {
+    return state.days.find(d => d.day === Number(dayNum)) || state.days[0];
+  }
+
+  // ---------------------------------------------------------------------------
+  // GOOGLE MAPS STYLE & SVG PIN FACTORY
+  // ---------------------------------------------------------------------------
+  const EDITORIAL_MAP_STYLE = [
+    { featureType: 'landscape', elementType: 'geometry', stylers: [{ color: '#f4f1ea' }] },
+    { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#ede9df' }] },
+    { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#d7e7d0' }] },
+    { featureType: 'poi.business', stylers: [{ visibility: 'off' }] },
+    { featureType: 'poi.government', stylers: [{ visibility: 'off' }] },
+    { featureType: 'poi.school', stylers: [{ visibility: 'off' }] },
+    { featureType: 'poi.medical', stylers: [{ visibility: 'off' }] },
+    { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#beddf2' }] },
+    { featureType: 'water', elementType: 'labels.text.fill', stylers: [{ color: '#477291' }] },
+    { featureType: 'road.highway', elementType: 'geometry.fill', stylers: [{ color: '#f7e5be' }] },
+    { featureType: 'road.highway', elementType: 'geometry.stroke', stylers: [{ color: '#dfca9b' }] },
+    { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#ffffff' }] },
+    { featureType: 'road.local', elementType: 'geometry', stylers: [{ color: '#faf8f4' }] },
+    { featureType: 'administrative.locality', elementType: 'labels.text.fill', stylers: [{ color: '#3b3530' }] },
+    { featureType: 'transit.line', elementType: 'geometry', stylers: [{ color: '#dcd6ca' }] }
+  ];
+
+  const MAP_MODES = [
+    { id: 'editorial', label: '🗺️', title: '에디토리얼 지도 (클릭하여 위성 전환)', typeId: 'roadmap', styles: EDITORIAL_MAP_STYLE },
+    { id: 'hybrid', label: '🛰️', title: '위성 지도 (클릭하여 지형 전환)', typeId: 'hybrid', styles: null },
+    { id: 'terrain', label: '⛰️', title: '지형 지도 (클릭하여 기본 구글맵 전환)', typeId: 'terrain', styles: null },
+    { id: 'roadmap', label: '🌐', title: '기본 구글맵 (클릭하여 에디토리얼 전환)', typeId: 'roadmap', styles: [] }
+  ];
+
+  function svgDataUrl(svg) {
+    return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+  }
+
+  function makeNumberPinIcon(num, color, selected = false) {
+    const size = selected ? 40 : 34;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size + 8}" viewBox="0 0 36 44">
+      <defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity="0.28"/></filter></defs>
+      <path filter="url(#s)" d="M18 2C9.7 2 3 8.7 3 17c0 10.6 15 24 15 24s15-13.4 15-24C33 8.7 26.3 2 18 2z" fill="${color}" stroke="#ffffff" stroke-width="${selected ? 2.8 : 2.2}"/>
+      <text x="18" y="21.5" text-anchor="middle" fill="#ffffff" font-family="Plus Jakarta Sans, sans-serif" font-size="13.5" font-weight="700">${num}</text>
+    </svg>`;
+    return {
+      url: svgDataUrl(svg),
+      scaledSize: new google.maps.Size(size, size + 8),
+      anchor: new google.maps.Point(size / 2, size + 6)
+    };
+  }
+
+  function makeWineryPinIcon(starred, scheduled, selected = false) {
+    const s = selected ? 34 : (starred || scheduled ? 26 : 22);
+    const fill = selected ? '#6d0f2c' : (scheduled ? '#881337' : '#be123c');
+    const starMark = starred
+      ? `<circle cx="24" cy="7" r="5" fill="#f59e0b" stroke="#ffffff" stroke-width="1.5"/>`
+      : '';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 30 30">
+      <circle cx="15" cy="15" r="11.5" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}"/>
+      <path d="M11.5 9.5h7l-.5 4.2c-.2 1.8-1.5 3.1-3 3.1s-2.8-1.3-3-3.1l-.5-4.2zm3.5 7.3v4.2m-2.5 0h5" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+      ${starMark}
+    </svg>`;
+    return {
+      url: svgDataUrl(svg),
+      scaledSize: new google.maps.Size(s, s),
+      anchor: new google.maps.Point(s / 2, s / 2)
+    };
+  }
+
+  function makeStayPinIcon(confirmed, selected = false) {
+    const s = selected ? 36 : 29;
+    const fill = confirmed ? '#15803d' : '#d97706';
+    const dash = confirmed ? '' : 'stroke-dasharray="3,2"';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 32 32">
+      <rect x="3" y="3" width="26" height="26" rx="8" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}" ${dash}/>
+      <path d="M9.5 16.2L16 10.5l6.5 5.7M11.5 15v6.5h9V15" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </svg>`;
+    return {
+      url: svgDataUrl(svg),
+      scaledSize: new google.maps.Size(s, s),
+      anchor: new google.maps.Point(s / 2, s / 2)
+    };
+  }
+
+  function makeSavedPinIcon(selected = false) {
+    const s = selected ? 34 : 25;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 30 30">
+      <circle cx="15" cy="15" r="11.5" fill="#db2777" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}"/>
+      <path d="M15 20.8s-5.4-3.4-5.4-7.1c0-1.9 1.4-3.3 3.1-3.3 1.1 0 2 .6 2.3 1.4.3-.8 1.2-1.4 2.3-1.4 1.7 0 3.1 1.4 3.1 3.3 0 3.7-5.4 7.1-5.4 7.1z" fill="#ffffff"/>
+    </svg>`;
+    return {
+      url: svgDataUrl(svg),
+      scaledSize: new google.maps.Size(s, s),
+      anchor: new google.maps.Point(s / 2, s / 2)
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // GOOGLE MAPS INSTANCE & OVERLAY MANAGEMENT
+  // ---------------------------------------------------------------------------
+  let map = null;
+  let geocoder = null;
+  let routeMarkers = [];
+  let routePolylines = [];
+  let wineryMarkers = [];
+  let stayMarkers = [];
+  let savedMarkers = [];
+
+  window.gm_authFailure = function () {
+    const banner = document.getElementById('map-error-banner');
+    const msg = document.getElementById('map-error-msg');
+    if (banner) banner.classList.remove('hidden');
+    if (msg) {
+      msg.textContent = 'Google Maps API 키 인증에 실패했습니다(도메인 리퍼러 제한 또는 결제 설정 확인 필요). 왼쪽 일정 편집·엑셀 연동 기능은 정상 동작합니다.';
+    }
+  };
+
+  window.initHojillandMap = function () {
+    const mapEl = document.getElementById('google-map');
+    if (!mapEl || typeof google === 'undefined' || !google.maps) return;
+
+    geocoder = new google.maps.Geocoder();
+    map = new google.maps.Map(mapEl, {
+      center: { lat: -37.812, lng: 144.962 },
+      zoom: 12,
+      styles: EDITORIAL_MAP_STYLE,
+      mapTypeControl: false,
+      streetViewControl: true,
+      fullscreenControl: false,
+      zoomControl: true,
+      zoomControlOptions: { position: google.maps.ControlPosition.RIGHT_BOTTOM },
+      gestureHandling: 'greedy'
+    });
+
+    map.addListener('click', (e) => {
+      if (state.pickingOnMap && e.latLng) {
+        const lat = Number(e.latLng.lat().toFixed(6));
+        const lng = Number(e.latLng.lng().toFixed(6));
+        finishMapPick(lat, lng);
+      } else {
+        closeSheet();
+      }
+    });
+
+    renderAllMapLayers();
+    fitActiveDay();
+  };
+
+  function clearMarkerList(list) {
+    list.forEach(m => m.setMap(null));
+    list.length = 0;
+  }
+
+  function renderAllMapLayers() {
+    if (!map) return;
+    renderRouteLayer();
+    renderWineryLayer();
+    renderStayLayer();
+    renderSavedLayer();
+  }
+
+  function renderRouteLayer() {
+    clearMarkerList(routeMarkers);
+    clearMarkerList(routePolylines);
+    if (!state.layers.route) return;
+
+    const d = getDay(state.activeDay);
+    if (!d || !d.stops.length) return;
+
+    const path = d.stops.map(s => ({ lat: s.lat, lng: s.lng }));
+    if (path.length >= 2) {
+      routePolylines.push(new google.maps.Polyline({
+        path,
+        geodesic: true,
+        strokeColor: '#881337',
+        strokeOpacity: 0.22,
+        strokeWeight: 9,
+        map
+      }));
+      routePolylines.push(new google.maps.Polyline({
+        path,
+        geodesic: true,
+        strokeColor: '#9f1239',
+        strokeOpacity: 0.92,
+        strokeWeight: 3.5,
+        icons: [{
+          icon: {
+            path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+            scale: 3.2,
+            fillColor: '#9f1239',
+            fillOpacity: 1,
+            strokeColor: '#ffffff',
+            strokeWeight: 1
+          },
+          offset: '50%',
+          repeat: '120px'
+        }],
+        map
+      }));
+    }
+
+    const kindColor = {
+      winery: '#881337',
+      activity: '#0f766e',
+      stay: '#15803d',
+      food: '#c2410c',
+      airport: '#2563eb'
+    };
+
+    d.stops.forEach((stop, idx) => {
+      const isSel = state.selected && (
+        (state.selected.kind === 'stop' && state.selected.id === stop.id) ||
+        (state.selected.kind === 'winery' && stop.wineryId && state.selected.id === stop.wineryId)
+      );
+      const marker = new google.maps.Marker({
+        position: { lat: stop.lat, lng: stop.lng },
+        map,
+        title: `${idx + 1}. ${stop.name}`,
+        icon: makeNumberPinIcon(idx + 1, kindColor[stop.kind] || '#0f766e', isSel),
+        zIndex: isSel ? 900 : 500 + (30 - idx)
+      });
+      marker.addListener('click', () => {
+        if (state.pickingOnMap) return;
+        selectItem({ kind: 'stop', id: stop.id, data: stop, dayNum: d.day, order: idx + 1 });
+      });
+      routeMarkers.push(marker);
+    });
+  }
+
+  function renderWineryLayer() {
+    clearMarkerList(wineryMarkers);
+    const wineryMode = state.activeTab === 'wineries';
+    if (!state.layers.wineries && !wineryMode) return;
+
+    const activeDayObj = getDay(state.activeDay);
+    const activeDayWineryIds = new Set(
+      (state.layers.route && activeDayObj && !wineryMode)
+        ? activeDayObj.stops.filter(s => s.wineryId).map(s => s.wineryId)
+        : []
+    );
+
+    const list = wineryMode ? getFilteredWineries() : WINERIES.filter(w =>
+      state.countryFilter === 'all' || w.country === state.countryFilter
+    );
+
+    list.forEach(w => {
+      if (activeDayWineryIds.has(w.id)) return;
+      const isSel = state.selected && state.selected.kind === 'winery' && state.selected.id === w.id;
+      const marker = new google.maps.Marker({
+        position: { lat: w.lat, lng: w.lng },
+        map,
+        title: `🍷 ${w.name} (${w.price})`,
+        icon: makeWineryPinIcon(w.starred, w.days && w.days.length > 0, isSel),
+        zIndex: isSel ? 850 : (w.starred ? 240 : 200)
+      });
+      marker.addListener('click', () => {
+        if (state.pickingOnMap) return;
+        selectItem({ kind: 'winery', id: w.id, data: w });
+      });
+      wineryMarkers.push(marker);
+    });
+  }
+
+  function renderStayLayer() {
+    clearMarkerList(stayMarkers);
+    const staysMode = state.activeTab === 'saved' && state.savedSubtab === 'stays';
+    if (!state.layers.stays && !staysMode) return;
+
+    const list = STAYS.filter(s => state.countryFilter === 'all' || s.country === state.countryFilter);
+    list.forEach(st => {
+      const isSel = state.selected && state.selected.kind === 'stay' && state.selected.id === st.id;
+      const marker = new google.maps.Marker({
+        position: { lat: st.lat, lng: st.lng },
+        map,
+        title: `🏡 ${st.name} (${st.confirmed ? '확정' : '후보'})`,
+        icon: makeStayPinIcon(st.confirmed, isSel),
+        zIndex: isSel ? 860 : (st.confirmed ? 310 : 280)
+      });
+      marker.addListener('click', () => {
+        if (state.pickingOnMap) return;
+        selectItem({ kind: 'stay', id: st.id, data: st });
+      });
+      stayMarkers.push(marker);
+    });
+  }
+
+  function renderSavedLayer() {
+    clearMarkerList(savedMarkers);
+    const savedMode = state.activeTab === 'saved' && state.savedSubtab === 'somsik';
+    if (!state.layers.saved && !savedMode) return;
+
+    const list = savedMode ? getFilteredSavedPlaces() : SAVED_PLACES.filter(p =>
+      state.countryFilter === 'all' || p.country === state.countryFilter
+    );
+
+    list.forEach(p => {
+      const isSel = state.selected && state.selected.kind === 'saved' && state.selected.id === p.id;
+      const marker = new google.maps.Marker({
+        position: { lat: p.lat, lng: p.lng },
+        map,
+        title: `🩷 ${p.name}${p.personalNote ? ' — ' + p.personalNote : ''}`,
+        icon: makeSavedPinIcon(isSel),
+        zIndex: isSel ? 840 : 180
+      });
+      marker.addListener('click', () => {
+        if (state.pickingOnMap) return;
+        selectItem({ kind: 'saved', id: p.id, data: p });
+      });
+      savedMarkers.push(marker);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // CAMERA & DISTANCE HELPERS
+  // ---------------------------------------------------------------------------
+  function fitPoints(pts, maxZoom = 14) {
+    if (!map || !pts || !pts.length) return;
+    if (pts.length === 1) {
+      map.panTo({ lat: pts[0].lat, lng: pts[0].lng });
+      map.setZoom(Math.min(maxZoom, 13));
+      return;
+    }
+    const bounds = new google.maps.LatLngBounds();
+    pts.forEach(p => bounds.extend({ lat: p.lat, lng: p.lng }));
+    map.fitBounds(bounds, { top: 105, right: 60, bottom: 70, left: 45 });
+    google.maps.event.addListenerOnce(map, 'idle', () => {
+      if (map.getZoom() > maxZoom) map.setZoom(maxZoom);
+    });
+  }
+
+  function fitActiveDay() {
+    const d = getDay(state.activeDay);
+    if (!d) return;
+    state.mapCountry = d.mapCountry;
+    updateSwitchCountryBtn();
+    fitPoints(d.stops, d.day === 2 || d.day === 3 ? 14 : 13);
+  }
+
+  function panToPoint(lat, lng, zoom = 14, country = null) {
+    if (!map) return;
+    if (country) {
+      state.mapCountry = country;
+      updateSwitchCountryBtn();
+    }
+    map.panTo({ lat, lng });
+    if (map.getZoom() < zoom) map.setZoom(zoom);
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function computeDayDistanceKm(stops) {
+    if (!stops || stops.length < 2) return 0;
+    let total = 0;
+    for (let i = 0; i < stops.length - 1; i++) {
+      total += haversineKm(stops[i].lat, stops[i].lng, stops[i + 1].lat, stops[i + 1].lng);
+    }
+    return Math.round(total * 1.22);
+  }
+
+  function gmapsPlaceUrl(name, lat, lng) {
+    const m = name.match(/\(([^)]+)\)/);
+    const clean = (m && /[A-Za-z]{3,}/.test(m[1]))
+      ? `${m[1]} ${lat < -41 ? 'New Zealand' : 'Australia'}`
+      : `${name.replace(/★.*$/, '').trim()} ${lat < -41 ? 'New Zealand' : 'Australia'}`;
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(clean)}`;
+  }
+
+  function gmapsRouteUrl(stops) {
+    if (!stops || !stops.length) return '#';
+    if (stops.length === 1) return gmapsPlaceUrl(stops[0].name, stops[0].lat, stops[0].lng);
+    const origin = `${stops[0].lat},${stops[0].lng}`;
+    const dest = `${stops[stops.length - 1].lat},${stops[stops.length - 1].lng}`;
+    const mid = stops.slice(1, -1).map(s => `${s.lat},${s.lng}`).join('|');
+    return `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${dest}${mid ? '&waypoints=' + encodeURIComponent(mid) : ''}`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // EXCEL (.XLSX) & GOOGLE SHEETS SYNC ENGINE
+  // ---------------------------------------------------------------------------
+  function formatDayForSheetRow(d) {
+    const nonWineries = d.stops.filter(s => s.kind !== 'winery');
+    const wineries = d.stops.filter(s => s.kind === 'winery');
+    const coreText = nonWineries.length
+      ? nonWineries.map(s => `${s.time ? s.time + ' ' : ''}${s.name}`).join(' → ')
+      : d.summary;
+    const wineryText = wineries.length
+      ? wineries.map(s => `${s.time ? s.time + ' ' : ''}${s.name}`).join('\n')
+      : '-';
+    return {
+      '일차': `Day ${d.day}`,
+      '날짜/요일': d.date,
+      '권역 및 이동 동선': d.region,
+      '핵심 일정': coreText,
+      '와이너리 일정': wineryText,
+      '이동·주차 전략': d.transport,
+      '당일 숙소': d.stay,
+      '예약 상태': state.dayStatus[d.day] || d.status,
+      '방문·마감 시간': d.timing,
+      '동선·거리 메모': d.memo,
+      '경유지_JSON': JSON.stringify(d.stops)
+    };
+  }
+
+  function formatWineryRow(w) {
+    return {
+      '와이너리명': w.name,
+      '세부 지역': w.region,
+      '방문 추천 형태': w.type,
+      '대표 품종': w.grapes,
+      '기본 시음 가격': w.price,
+      '시음비 면제 조건': w.waiver,
+      '레스토랑/다이닝': w.dining,
+      '인근 숙박 옵션': w.stay,
+      '예약 필요 여부 & 영업시간': w.booking,
+      '주요 특징': w.note
+    };
+  }
+
+  function buildExcelWorkbook() {
+    if (typeof XLSX === 'undefined') {
+      throw new Error('SheetJS(XLSX) 라이브러리를 불러오지 못했습니다.');
+    }
+    const wb = XLSX.utils.book_new();
+
+    const auDays = state.days.filter(d => d.country === 'au' || d.country === 'both').map(formatDayForSheetRow);
+    const nzDays = state.days.filter(d => d.country === 'nz' || d.country === 'both').map(formatDayForSheetRow);
+    const auWineries = WINERIES.filter(w => w.country === 'au').map(formatWineryRow);
+    const nzWineries = WINERIES.filter(w => w.country === 'nz').map(formatWineryRow);
+
+    const dayCols = [
+      { wch: 9 }, { wch: 13 }, { wch: 28 }, { wch: 46 }, { wch: 36 },
+      { wch: 28 }, { wch: 28 }, { wch: 11 }, { wch: 30 }, { wch: 42 }, { wch: 24 }
+    ];
+    const wineryCols = [
+      { wch: 32 }, { wch: 16 }, { wch: 15 }, { wch: 24 }, { wch: 12 },
+      { wch: 28 }, { wch: 28 }, { wch: 24 }, { wch: 28 }, { wch: 48 }
+    ];
+
+    const wsNzDays = XLSX.utils.json_to_sheet(nzDays);
+    wsNzDays['!cols'] = dayCols;
+    XLSX.utils.book_append_sheet(wb, wsNzDays, '퀸스타운 여행 일정');
+
+    const wsNzWin = XLSX.utils.json_to_sheet(nzWineries);
+    wsNzWin['!cols'] = wineryCols;
+    XLSX.utils.book_append_sheet(wb, wsNzWin, '퀸스타운 와이너리');
+
+    const wsAuDays = XLSX.utils.json_to_sheet(auDays);
+    wsAuDays['!cols'] = dayCols;
+    XLSX.utils.book_append_sheet(wb, wsAuDays, '호주 여행 일정');
+
+    const wsAuWin = XLSX.utils.json_to_sheet(auWineries);
+    wsAuWin['!cols'] = wineryCols;
+    XLSX.utils.book_append_sheet(wb, wsAuWin, '호주 와이너리');
+
+    return wb;
+  }
+
+  async function writeWorkbookToLocalHandle() {
+    if (!localFileHandle) return false;
+    const wb = buildExcelWorkbook();
+    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const writable = await localFileHandle.createWritable();
+    await writable.write(new Blob([out], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    }));
+    await writable.close();
+    return true;
+  }
+
+  function buildAppsScriptPayload() {
+    function makeRows(country) {
+      return state.days
+        .filter(d => d.country === country || d.country === 'both')
+        .map(d => {
+          const nonWineries = d.stops.filter(s => s.kind !== 'winery');
+          const wineries = d.stops.filter(s => s.kind === 'winery');
+          const coreText = nonWineries.length
+            ? nonWineries.map(s => (s.time ? s.time + ' ' : '') + s.name).join(' → ')
+            : d.summary;
+          const wineryText = wineries.length
+            ? wineries.map(s => (s.time ? s.time + ' ' : '') + s.name).join('\n')
+            : '-';
+          return {
+            day: d.day,
+            coreText,
+            wineryText,
+            stay: d.stay,
+            status: state.dayStatus[d.day] || d.status,
+            memo: d.memo
+          };
+        });
+    }
+    return {
+      days: state.days,
+      dayStatus: state.dayStatus,
+      checklist: state.checklist,
+      auRows: makeRows('au'),
+      nzRows: makeRows('nz')
+    };
+  }
+
+  async function syncFromGoogleSheet(silent = false) {
+    if (!APPS_SCRIPT_URL || !API_TOKEN) return false;
+    try {
+      const url = APPS_SCRIPT_URL + '?action=load&token=' + encodeURIComponent(API_TOKEN) + '&t=' + Date.now();
+      const res = await fetch(url, { method: 'GET', credentials: 'omit', redirect: 'follow' });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = null; }
+
+      if (!data || !data.ok) {
+        state.sheetApiConnected = false;
+        updateSyncIndicators();
+        if (!silent) {
+          showToast('구글 시트 API가 아직 업데이트되지 않았습니다. 최신 Code.gs를 Apps Script에 배포해 주세요.', 3800);
+        }
+        return false;
+      }
+
+      if (data.savedState) {
+        if (Array.isArray(data.savedState.days) && data.savedState.days.length === DEFAULT_DAYS.length) {
+          state.days = data.savedState.days;
+        }
+        if (data.savedState.dayStatus) state.dayStatus = data.savedState.dayStatus;
+        if (data.savedState.checklist) state.checklist = data.savedState.checklist;
+      }
+
+      if (data.sheetOverrides) {
+        state.days.forEach(d => {
+          const ov = data.sheetOverrides[d.day] || data.sheetOverrides[String(d.day)];
+          if (!ov) return;
+          if (ov.stay) d.stay = ov.stay;
+          if (ov.status) state.dayStatus[d.day] = ov.status;
+          if (ov.memo) d.memo = ov.memo;
+        });
+      }
+
+      state.sheetApiConnected = true;
+      state.sheetLastSync = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+      state.hasUnsavedExcel = false;
+      persistState();
+      renderDayStrip();
+      renderItineraryBody();
+      renderBookingsTab();
+      renderAllMapLayers();
+      updateSyncIndicators();
+      if (!silent) showToast('✅ Google Sheets 최신 일정을 불러왔습니다!');
+      return true;
+    } catch (err) {
+      state.sheetApiConnected = false;
+      updateSyncIndicators();
+      if (!silent) showToast('구글 시트 연결 중 네트워크 오류가 발생했습니다.');
+      return false;
+    }
+  }
+
+  async function pushToGoogleSheet() {
+    if (!APPS_SCRIPT_URL || !API_TOKEN) return false;
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'follow',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'save',
+        token: API_TOKEN,
+        payload: buildAppsScriptPayload()
+      })
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch { data = null; }
+    if (!data || !data.ok) {
+      state.sheetApiConnected = false;
+      updateSyncIndicators();
+      return false;
+    }
+    state.sheetApiConnected = true;
+    state.sheetLastSync = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+    return true;
+  }
+
+  async function onScheduleMutated(actionLabel) {
+    persistState();
+    renderDayStrip();
+    renderItineraryBody();
+    renderAllMapLayers();
+
+    const syncedTargets = [];
+    if (localFileHandle) {
+      try {
+        await writeWorkbookToLocalHandle();
+        syncedTargets.push('로컬 엑셀(.xlsx)');
+      } catch (err) {
+        console.error('Local xlsx write failed:', err);
+        localFileHandle = null;
+        showToast('로컬 엑셀 권한이 만료되었습니다. 시트·엑셀 메뉴에서 다시 연결해 주세요.', 3400);
+      }
+    }
+    if (APPS_SCRIPT_URL && API_TOKEN) {
+      try {
+        const ok = await pushToGoogleSheet();
+        if (ok) syncedTargets.push('구글 시트');
+      } catch (err) {
+        console.error('Sheet API sync failed:', err);
+      }
+    }
+
+    if (syncedTargets.length) {
+      state.hasUnsavedExcel = false;
+      showToast(`✅ ${actionLabel} · ${syncedTargets.join(' + ')} 자동 반영 완료!`);
+    } else {
+      state.hasUnsavedExcel = true;
+      showToast(`${actionLabel} · 기기에 저장됨 (시트 반영은 Code.gs 업데이트 후 자동 적용)`, 3200);
+    }
+    updateSyncIndicators();
+  }
+
+  function updateSyncIndicators() {
+    const dot = document.getElementById('excel-sync-dot');
+    const localBadge = document.getElementById('local-xlsx-badge');
+    const gsheetBadge = document.getElementById('gsheet-badge');
+    const gsheetHint = document.getElementById('gsheet-hint');
+
+    const anyConnected = Boolean(localFileHandle || state.sheetApiConnected);
+    if (dot) {
+      dot.classList.remove('connected', 'dirty');
+      if (anyConnected) dot.classList.add('connected');
+      else if (state.hasUnsavedExcel) dot.classList.add('dirty');
+    }
+    if (localBadge) {
+      localBadge.textContent = localFileHandle ? `연결됨 (${localFileHandle.name})` : '미연결';
+      localBadge.className = `badge ${localFileHandle ? 'badge-done' : 'badge-neutral'}`;
+    }
+    if (gsheetBadge) {
+      gsheetBadge.textContent = state.sheetApiConnected
+        ? `실시간 연결됨${state.sheetLastSync ? ' · ' + state.sheetLastSync : ''}`
+        : 'API 업데이트 대기';
+      gsheetBadge.className = `badge ${state.sheetApiConnected ? 'badge-done' : 'badge-warn'}`;
+    }
+    if (gsheetHint) {
+      gsheetHint.innerHTML = state.sheetApiConnected
+        ? 'Google Sheets와 실시간 양방향 연결 중입니다. 장소를 추가하거나 순서를 바꾸면 자동으로 시트에 반영됩니다.'
+        : '아래 <strong>최신 Code.gs 복사</strong>를 눌러 Apps Script에 붙여넣고 <code>배포 → 배포 관리 → 새 버전</code>을 1회만 적용하면 양방향 실시간 동기화가 바로 켜집니다.';
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // FLOATING PLACE DETAIL SHEET
+  // ---------------------------------------------------------------------------
+  function selectItem(item) {
+    state.selected = item;
+    renderSheet(item);
+    renderAllMapLayers();
+    if (state.activeTab === 'itinerary') renderItineraryBody();
+    if (state.activeTab === 'wineries') renderWineryList();
+    if (state.activeTab === 'saved') renderSavedList();
+  }
+
+  function closeSheet() {
+    state.selected = null;
+    document.getElementById('place-sheet').classList.add('hidden');
+    renderAllMapLayers();
+  }
+
+  function renderSheet(item) {
+    const sheet = document.getElementById('place-sheet');
+    const badges = document.getElementById('sheet-badges');
+    const title = document.getElementById('sheet-title');
+    const sub = document.getElementById('sheet-sub');
+    const body = document.getElementById('sheet-body');
+    const actions = document.getElementById('sheet-actions');
+
+    let w = null;
+    if (item.kind === 'winery') w = item.data;
+    else if (item.kind === 'stop' && item.data.wineryId) w = WINERY_BY_ID[item.data.wineryId];
+
+    if (w) {
+      const b = [
+        `<span class="badge badge-wine">🍷 ${w.region}</span>`,
+        `<span class="badge badge-neutral">${w.price}</span>`
+      ];
+      if (w.rating) b.push(`<span class="badge badge-neutral">★ ${w.rating}</span>`);
+      if (w.starred) b.push(`<span class="badge badge-saved">🩷 ${SAVED_LABEL}</span>`);
+      if (w.booked) b.push(`<span class="badge badge-done">예약완료</span>`);
+      if (w.days && w.days.length) b.push(`<span class="badge badge-alpine">Day ${w.days.join(', ')}</span>`);
+      badges.innerHTML = b.join('');
+      title.textContent = w.name;
+      sub.textContent = `${w.type} · ${w.grapes}`;
+      body.innerHTML = `
+        ${w.warning ? `<div class="warn-text" style="margin:0;">⚠️ ${w.warning}</div>` : ''}
+        <div>${w.note}</div>
+        <div style="color:var(--ink-secondary); display:flex; flex-direction:column; gap:4px; padding-top:4px; border-top:1px solid var(--border);">
+          <div><strong>면제:</strong> ${w.waiver}</div>
+          <div><strong>다이닝:</strong> ${w.dining}</div>
+          <div><strong>예약/영업:</strong> ${w.booking}</div>
+        </div>
+      `;
+      actions.innerHTML = `
+        <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${state.activeDay}에 추가</button>
+        <a href="${gmapsPlaceUrl(w.name, w.lat, w.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
+      `;
+    } else if (item.kind === 'stay') {
+      const st = item.data;
+      badges.innerHTML = `
+        <span class="badge ${st.confirmed ? 'badge-done' : 'badge-todo'}">${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'}</span>
+        <span class="badge badge-neutral">${st.region}</span>
+        <span class="badge badge-alpine">${st.days}</span>
+      `;
+      title.textContent = st.name;
+      sub.textContent = `${st.address}${st.rating ? ' · ★ ' + st.rating : ''}`;
+      body.innerHTML = `<div>${st.note}</div>`;
+      actions.innerHTML = `
+        <div style="display:flex; gap:5px; flex-wrap:wrap;">
+          <button class="btn-alpine" onclick="window.appActions.openAddFromStay('${st.id}')">+ Day ${state.activeDay}에 추가</button>
+          ${st.url ? `<a href="${st.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">예약 ↗</a>` : ''}
+        </div>
+        <a href="${gmapsPlaceUrl(st.name, st.lat, st.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
+      `;
+    } else if (item.kind === 'saved') {
+      const p = item.data;
+      badges.innerHTML = `
+        <span class="badge badge-saved">🩷 ${SAVED_LABEL} 저장</span>
+        <span class="badge badge-neutral">${p.region} · ${p.type}</span>
+        ${p.rating ? `<span class="badge badge-neutral">★ ${p.rating}</span>` : ''}
+        ${p.day ? `<span class="badge badge-alpine">Day ${p.day}</span>` : ''}
+      `;
+      title.textContent = p.name;
+      sub.textContent = p.address || p.region;
+      body.innerHTML = p.personalNote
+        ? `<div class="personal-note" style="margin:0;">💬 ${p.personalNote}</div>`
+        : `<div style="color:var(--ink-secondary);">${SAVED_LIST_NAME} 구글맵 목록에 저장된 장소입니다.</div>`;
+      actions.innerHTML = `
+        <button class="btn-alpine" onclick="window.appActions.openAddFromSaved('${p.id}')">+ Day ${state.activeDay}에 추가</button>
+        <a href="${gmapsPlaceUrl(p.name, p.lat, p.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
+      `;
+    } else if (item.kind === 'stop') {
+      const s = item.data;
+      const kindMap = { activity: '🥾 관광·트래킹', stay: '🏡 숙소', food: '🍽️ 맛집·카페', airport: '✈️ 공항' };
+      badges.innerHTML = `
+        <span class="badge badge-wine">Day ${item.dayNum} · ${s.time}</span>
+        <span class="badge badge-neutral">${kindMap[s.kind] || '경유지'}</span>
+        ${s.booked ? `<span class="badge badge-done">확정</span>` : ''}
+        ${s.starred ? `<span class="badge badge-saved">🩷 ${SAVED_LABEL}</span>` : ''}
+      `;
+      title.textContent = s.name;
+      sub.textContent = `${item.order}번째 경유지`;
+      body.innerHTML = `<div>${s.detail || ''}</div>`;
+      actions.innerHTML = `
+        <button class="btn-outline" onclick="window.appActions.openEditStopModal(${item.dayNum}, '${s.id}')">✎ 수정</button>
+        <a href="${gmapsPlaceUrl(s.name, s.lat, s.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
+      `;
+    }
+
+    sheet.classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------------------
+  // PLACE ADD / EDIT MODAL & MAP PICKING
+  // ---------------------------------------------------------------------------
+  function populateModalDays(selectedDay) {
+    const sel = document.getElementById('pm-day');
+    sel.innerHTML = state.days.map(d =>
+      `<option value="${d.day}" ${d.day === selectedDay ? 'selected' : ''}>Day ${d.day} · ${d.date} (${d.region})</option>`
+    ).join('');
+  }
+
+  function openPlaceModal(opts = {}) {
+    state.modalEdit = opts.edit || null;
+    state.modalMeta = {
+      wineryId: opts.wineryId || null,
+      starred: Boolean(opts.starred),
+      booked: Boolean(opts.booked)
+    };
+
+    const heading = document.getElementById('pm-heading');
+    const submitBtn = document.getElementById('pm-submit');
+    heading.textContent = state.modalEdit ? '경유지 수정' : '일정에 장소 추가';
+    submitBtn.textContent = state.modalEdit ? '수정 저장' : '일정에 추가하기';
+
+    const targetDay = opts.dayNum || state.activeDay;
+    populateModalDays(targetDay);
+    document.getElementById('pm-day').disabled = Boolean(state.modalEdit);
+
+    document.getElementById('pm-time').value = opts.time || '14:00';
+    document.getElementById('pm-name').value = opts.name || '';
+    document.getElementById('pm-kind').value = opts.kind || 'activity';
+    document.getElementById('pm-lat').value = opts.lat !== undefined ? opts.lat : '';
+    document.getElementById('pm-lng').value = opts.lng !== undefined ? opts.lng : '';
+    document.getElementById('pm-detail').value = opts.detail || '';
+    document.getElementById('pm-geo-status').textContent = '';
+
+    document.getElementById('place-modal').classList.remove('hidden');
+  }
+
+  function closePlaceModal() {
+    document.getElementById('place-modal').classList.add('hidden');
+  }
+
+  function startMapPick() {
+    state.pickingOnMap = true;
+    document.getElementById('place-modal').classList.add('hidden');
+    document.getElementById('pick-banner').classList.remove('hidden');
+    if (map) map.setOptions({ draggableCursor: 'crosshair' });
+    if (window.innerWidth <= 860) {
+      state.mobileMode = 'map';
+      updateUIState();
+    }
+  }
+
+  function cancelMapPick(reopenModal = true) {
+    state.pickingOnMap = false;
+    document.getElementById('pick-banner').classList.add('hidden');
+    if (map) map.setOptions({ draggableCursor: null });
+    if (reopenModal) document.getElementById('place-modal').classList.remove('hidden');
+  }
+
+  function finishMapPick(lat, lng) {
+    document.getElementById('pm-lat').value = lat;
+    document.getElementById('pm-lng').value = lng;
+    document.getElementById('pm-geo-status').textContent = `✅ 지도 위치 선택됨 (${lat}, ${lng})`;
+    cancelMapPick(true);
+
+    if (geocoder && !document.getElementById('pm-name').value.trim()) {
+      geocoder.geocode({ location: { lat, lng } }, (results, status) => {
+        if (status === 'OK' && results && results[0]) {
+          document.getElementById('pm-name').value = results[0].formatted_address.split(',')[0];
+        }
+      });
+    }
+  }
+
+  function geocodePlaceName() {
+    const q = document.getElementById('pm-name').value.trim();
+    const statusEl = document.getElementById('pm-geo-status');
+    if (!q) {
+      statusEl.textContent = '먼저 장소명을 입력해 주세요.';
+      return;
+    }
+    if (!geocoder) {
+      statusEl.textContent = '지도 로딩 후 다시 시도하거나 "지도에서 클릭 선택"을 이용해 주세요.';
+      return;
+    }
+    const dayNum = Number(document.getElementById('pm-day').value);
+    const regionHint = dayNum <= 10 ? 'Victoria Australia' : 'South Island New Zealand';
+    statusEl.textContent = '좌표 검색 중...';
+
+    geocoder.geocode({ address: `${q}, ${regionHint}` }, (results, status) => {
+      if (status === 'OK' && results && results[0]) {
+        const loc = results[0].geometry.location;
+        const lat = Number(loc.lat().toFixed(6));
+        const lng = Number(loc.lng().toFixed(6));
+        document.getElementById('pm-lat').value = lat;
+        document.getElementById('pm-lng').value = lng;
+        statusEl.textContent = `✅ 찾음: ${results[0].formatted_address}`;
+        panToPoint(lat, lng, 14);
+      } else {
+        statusEl.textContent = '검색 결과가 없습니다. "📍 지도에서 클릭 선택"으로 바로 찍어보세요!';
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // RENDERING LEFT PANEL TABS
+  // ---------------------------------------------------------------------------
+  function getVisibleDays() {
+    if (state.countryFilter === 'au') return state.days.filter(d => d.country === 'au' || d.country === 'both');
+    if (state.countryFilter === 'nz') return state.days.filter(d => d.country === 'nz' || d.country === 'both');
+    return state.days;
+  }
+
+  function renderDayStrip() {
+    const strip = document.getElementById('day-strip');
+    const list = getVisibleDays();
+    document.getElementById('tab-count-days').textContent = list.length;
+
+    strip.innerHTML = list.map(d => {
+      const active = d.day === state.activeDay;
+      const done = state.dayStatus[d.day] === '예약 완료';
+      const flag = d.country === 'both' ? '✈️' : d.country === 'au' ? '🇦🇺' : '🇳🇿';
+      return `
+        <button id="day-pill-${d.day}" class="day-pill ${active ? 'active' : ''}" onclick="window.appActions.goToDay(${d.day})">
+          <span class="day-pill-top">D${d.day} <span class="status-dot ${done ? 'done' : 'todo'}"></span></span>
+          <span class="day-pill-sub">${flag} ${d.date.slice(0, 5)}</span>
+        </button>
+      `;
+    }).join('');
+
+    const el = document.getElementById(`day-pill-${state.activeDay}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
+
+  function renderItineraryBody() {
+    const body = document.getElementById('itinerary-body');
+    const toggleBtn = document.getElementById('btn-overview-toggle');
+    toggleBtn.textContent = state.overviewMode ? '선택 일차 상세' : '전체 요약 보기';
+
+    if (state.overviewMode) {
+      body.innerHTML = getVisibleDays().map(d => {
+        const active = d.day === state.activeDay;
+        const done = state.dayStatus[d.day] === '예약 완료';
+        const wc = d.stops.filter(s => s.kind === 'winery').length;
+        return `
+          <div class="item-card ${active ? 'selected' : ''}" onclick="window.appActions.openDayFromOverview(${d.day})">
+            <div class="stop-top">
+              <span style="font-size:12px; font-weight:700;">${d.country === 'nz' ? '🇳🇿' : d.country === 'both' ? '✈️' : '🇦🇺'} Day ${d.day} · ${d.date}</span>
+              <span class="badge ${done ? 'badge-done' : 'badge-todo'}">${state.dayStatus[d.day]}</span>
+            </div>
+            <div class="stop-name">${d.title}</div>
+            <p class="stop-desc">🏡 ${d.stay} · 경유지 ${d.stops.length}곳${wc ? ` (🍷 ${wc})` : ''}</p>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    const d = getDay(state.activeDay);
+    const done = state.dayStatus[d.day] === '예약 완료';
+    const distKm = computeDayDistanceKm(d.stops);
+    const vis = getVisibleDays();
+    const pos = vis.findIndex(x => x.day === d.day);
+    const prevDay = pos > 0 ? vis[pos - 1].day : null;
+    const nextDay = pos < vis.length - 1 ? vis[pos + 1].day : null;
+
+    const kindColor = { winery: '#881337', activity: '#0f766e', stay: '#15803d', food: '#c2410c', airport: '#2563eb' };
+
+    body.innerHTML = `
+      <div class="day-hero">
+        <div class="day-hero-head">
+          <div style="min-width:0;">
+            <div class="day-meta">
+              <strong style="color:var(--ink);">${d.country === 'nz' ? '🇳🇿 뉴질랜드' : d.country === 'both' ? '✈️ 호주→뉴질랜드' : '🇦🇺 호주'} · Day ${d.day}</strong>
+              <span>${d.date}</span>
+              <span>·</span>
+              <span>${d.region}</span>
+            </div>
+            <h2 class="day-title">${d.title}</h2>
+          </div>
+          <button class="badge clickable-badge ${done ? 'badge-done' : 'badge-todo'}" onclick="window.appActions.toggleDayStatus(${d.day})" title="클릭하여 상태 전환">
+            ${done ? '✓ 예약 완료' : '● 예약 필요'}
+          </button>
+        </div>
+
+        <p class="stop-desc" style="color:var(--ink);">${d.summary}</p>
+
+        <div class="info-rows">
+          <div class="info-row"><span class="info-key">🏡 숙소</span><span><strong>${d.stay}</strong></span></div>
+          <div class="info-row"><span class="info-key">🚗 이동</span><span>${d.transport}${distKm > 0 ? ` · 약 ${distKm}km` : ''}</span></div>
+          <div class="info-row"><span class="info-key">⏰ 유의</span><span style="color:var(--warn); font-weight:600;">${d.timing}</span></div>
+        </div>
+
+        <div class="memo-box">💡 ${d.memo}</div>
+
+        ${d.links && d.links.length ? `
+          <div class="link-row">
+            ${d.links.map(l => `<a class="ext-link" href="${l.url}" target="_blank" rel="noopener noreferrer">${l.label}</a>`).join('')}
+          </div>
+        ` : ''}
+
+        <div class="action-bar">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn-alpine" onclick="window.appActions.openAddBlank(${d.day})">+ 장소 추가</button>
+            <button class="btn-primary" onclick="window.appActions.fitActiveDay()">◎ 지도에 맞춤</button>
+            <a class="btn-outline" href="${gmapsRouteUrl(d.stops)}" target="_blank" rel="noopener noreferrer">🗺️ 경로 ↗</a>
+          </div>
+          <div style="display:flex; gap:4px;">
+            <button class="btn-outline" ${prevDay ? `onclick="window.appActions.goToDay(${prevDay})"` : 'disabled'}>←</button>
+            <button class="btn-outline" ${nextDay ? `onclick="window.appActions.goToDay(${nextDay})"` : 'disabled'}>→</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <span>동선 타임라인 (${d.stops.length}곳 · 드래그 또는 ↑↓ 순서 변경)</span>
+        <button class="ghost-btn" onclick="window.appActions.openAddBlank(${d.day})">+ 추가</button>
+      </div>
+
+      ${d.stops.length === 0 ? `<div class="card" style="text-align:center; color:var(--ink-muted); font-size:13px;">등록된 경유지가 없습니다. '+ 장소 추가' 버튼이나 지도/와이너리/${SAVED_LABEL} 핀에서 추가해 보세요.</div>` : ''}
+
+      ${d.stops.map((stop, idx) => {
+        const w = stop.wineryId ? WINERY_BY_ID[stop.wineryId] : null;
+        const isSel = state.selected && (
+          (state.selected.kind === 'stop' && state.selected.id === stop.id) ||
+          (state.selected.kind === 'winery' && stop.wineryId && state.selected.id === stop.wineryId)
+        );
+        return `
+          <div class="item-card ${isSel ? 'selected' : ''}"
+            draggable="true"
+            ondragstart="window.appActions.onDragStart(event, ${d.day}, ${idx})"
+            ondragover="window.appActions.onDragOver(event)"
+            ondragleave="window.appActions.onDragLeave(event)"
+            ondrop="window.appActions.onDrop(event, ${d.day}, ${idx})"
+            ondragend="window.appActions.onDragEnd(event)"
+            onclick="window.appActions.focusStop(${d.day}, '${stop.id}')">
+            <div class="stop-row">
+              <div class="drag-grip" title="드래그하여 순서 변경">⋮⋮</div>
+              <div class="stop-num" style="background:${kindColor[stop.kind] || '#0f766e'};">${idx + 1}</div>
+              <div class="stop-content">
+                <div class="stop-top">
+                  <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+                    <span class="stop-time">${stop.time || '시간미정'}</span>
+                    ${stop.starred || (w && w.starred) ? `<span class="badge badge-saved">🩷</span>` : ''}
+                    ${stop.booked || (w && w.booked) ? `<span class="badge badge-done">확정</span>` : ''}
+                    ${w ? `<span class="badge badge-neutral">${w.price}</span>` : ''}
+                  </div>
+                  <div class="stop-controls" onclick="event.stopPropagation()">
+                    <button class="mini-icon-btn" title="위로 이동" ${idx === 0 ? 'disabled' : ''} onclick="window.appActions.moveStop(${d.day}, ${idx}, -1)">↑</button>
+                    <button class="mini-icon-btn" title="아래로 이동" ${idx === d.stops.length - 1 ? 'disabled' : ''} onclick="window.appActions.moveStop(${d.day}, ${idx}, 1)">↓</button>
+                    <button class="mini-icon-btn" title="수정" onclick="window.appActions.openEditStopModal(${d.day}, '${stop.id}')">✎</button>
+                    <button class="mini-icon-btn danger" title="삭제" onclick="window.appActions.deleteStop(${d.day}, '${stop.id}')">✕</button>
+                  </div>
+                </div>
+                <div class="stop-name">${stop.name}</div>
+                <p class="stop-desc">${stop.detail || ''}</p>
+                ${w && w.warning ? `<div class="warn-text">⚠️ ${w.warning}</div>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    `;
+  }
+
+  // --- WINERIES TAB ---
+  function getFilteredWineries() {
+    return WINERIES.filter(w => {
+      if (state.countryFilter === 'au' && w.country !== 'au') return false;
+      if (state.countryFilter === 'nz' && w.country !== 'nz') return false;
+      if (state.wineryRegion !== 'all' && w.region !== state.wineryRegion) return false;
+      if (state.wineryFilter === 'scheduled' && (!w.days || !w.days.length)) return false;
+      if (state.wineryFilter === 'starred' && !w.starred) return false;
+      if (state.wineryFilter === 'dining' && w.type !== '시음+식사 추천') return false;
+      if (state.wineryFilter === 'tasting' && w.type !== '시음 전용') return false;
+      if (state.winerySearch.trim()) {
+        const q = state.winerySearch.trim().toLowerCase();
+        const hay = `${w.name} ${w.region} ${w.grapes} ${w.dining} ${w.note} ${w.booking}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderWineryRegionChips() {
+    const wrap = document.getElementById('winery-region-chips');
+    const regions = ['all', ...new Set(
+      WINERIES.filter(w => state.countryFilter === 'all' || w.country === state.countryFilter).map(w => w.region)
+    )];
+    if (!regions.includes(state.wineryRegion)) state.wineryRegion = 'all';
+
+    wrap.innerHTML = regions.map(r => `
+      <button class="chip ${state.wineryRegion === r ? 'active' : ''}" onclick="window.appActions.setWineryRegion('${r}')">
+        ${r === 'all' ? '전체 권역' : r}
+      </button>
+    `).join('');
+  }
+
+  function renderWineryList() {
+    const list = getFilteredWineries();
+    document.getElementById('winery-count-label').textContent = `${list.length}곳 표시 중 (전체 48곳)`;
+    const wrap = document.getElementById('winery-list');
+
+    if (!list.length) {
+      wrap.innerHTML = `<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px;">조건에 맞는 와이너리가 없습니다.</div>`;
+      return;
+    }
+
+    wrap.innerHTML = list.map(w => {
+      const isSel = state.selected && state.selected.kind === 'winery' && state.selected.id === w.id;
+      return `
+        <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusWinery('${w.id}')">
+          <div class="stop-top">
+            <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+              <span style="font-size:12px; font-weight:600; color:var(--ink-secondary);">${w.country === 'au' ? '🇦🇺' : '🇳🇿'} ${w.region}</span>
+              ${w.days.length ? `<span class="badge badge-wine">Day ${w.days.join(',')}</span>` : ''}
+              ${w.starred ? `<span class="badge badge-saved">🩷 맵저장</span>` : ''}
+              ${w.booked ? `<span class="badge badge-done">예약완료</span>` : ''}
+            </div>
+            <span style="font-size:12.5px; font-weight:700;">${w.price}</span>
+          </div>
+          <div class="stop-name">${w.name}</div>
+          <p class="stop-desc" style="margin-bottom:4px;">${w.type} · ${w.grapes}${w.rating ? ` · ★ ${w.rating}` : ''}</p>
+          <p class="stop-desc" style="color:var(--ink);">${w.note}</p>
+          ${w.warning ? `<div class="warn-text">⚠️ ${w.warning}</div>` : ''}
+          <div class="card-add-row" onclick="event.stopPropagation()">
+            <span style="font-size:11.5px; color:var(--ink-muted);">${w.booking}</span>
+            <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ 일정에 추가</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // --- SAVED GOOGLE MAPS LIST + STAYS TAB ---
+  function getFilteredSavedPlaces() {
+    return SAVED_PLACES.filter(p => {
+      if (state.countryFilter === 'au' && p.country !== 'au') return false;
+      if (state.countryFilter === 'nz' && p.country !== 'nz') return false;
+      if (state.savedCat !== 'all' && p.cat !== state.savedCat) return false;
+      if (state.savedSearch.trim()) {
+        const q = state.savedSearch.trim().toLowerCase();
+        const hay = `${p.name} ${p.region} ${p.cat} ${p.type} ${p.address || ''} ${p.personalNote || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderSavedCatChips() {
+    const wrap = document.getElementById('saved-cat-chips');
+    const cats = ['all', '맛집·카페·바', '쇼핑·기념품', '온천·액티비티·명소', '와이너리(추가)', '기타 호주·NZ 버킷'];
+    wrap.innerHTML = cats.map(c => `
+      <button class="chip ${state.savedCat === c ? 'active' : ''}" onclick="window.appActions.setSavedCat('${c}')">
+        ${c === 'all' ? '전체 카테고리' : c}
+      </button>
+    `).join('');
+  }
+
+  function renderSavedList() {
+    const filterWrap = document.getElementById('saved-filter-wrap');
+    const countLabel = document.getElementById('saved-count-label');
+    const wrap = document.getElementById('saved-list');
+
+    filterWrap.style.display = state.savedSubtab === 'somsik' ? 'block' : 'none';
+
+    if (state.savedSubtab === 'stays') {
+      const list = STAYS.filter(s => state.countryFilter === 'all' || s.country === state.countryFilter);
+      const confCount = list.filter(s => s.confirmed).length;
+      countLabel.textContent = `확정 ${confCount}곳 · 후보 ${list.length - confCount}곳`;
+
+      wrap.innerHTML = list.map(st => {
+        const isSel = state.selected && state.selected.kind === 'stay' && state.selected.id === st.id;
+        return `
+          <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusStay('${st.id}')">
+            <div class="stop-top">
+              <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+                <span class="badge ${st.confirmed ? 'badge-done' : 'badge-todo'}">${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'}</span>
+                <span class="badge badge-neutral">${st.country === 'au' ? '🇦🇺' : '🇳🇿'} ${st.region}</span>
+              </div>
+              <span class="badge badge-alpine">${st.days}</span>
+            </div>
+            <div class="stop-name">${st.name}</div>
+            <p class="stop-desc" style="margin-bottom:4px;">📍 ${st.address}${st.rating ? ` · ★ ${st.rating}` : ''}</p>
+            <p class="stop-desc" style="color:var(--ink);">${st.note}</p>
+            <div class="card-add-row" onclick="event.stopPropagation()">
+              ${st.url ? `<a class="ext-link" href="${st.url}" target="_blank" rel="noopener noreferrer">예약 페이지 ↗</a>` : `<span></span>`}
+              <button class="ghost-btn" onclick="window.appActions.openAddFromStay('${st.id}')">+ 일정에 추가</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    const list = getFilteredSavedPlaces();
+    countLabel.textContent = `${SAVED_LIST_NAME} 저장 장소 ${list.length}곳`;
+
+    if (!list.length) {
+      wrap.innerHTML = `<div style="text-align:center; padding:32px 12px; color:var(--ink-muted); font-size:13px;">조건에 맞는 저장 장소가 없습니다.</div>`;
+      return;
+    }
+
+    wrap.innerHTML = list.map(p => {
+      const isSel = state.selected && state.selected.kind === 'saved' && state.selected.id === p.id;
+      return `
+        <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusSaved('${p.id}')">
+          <div class="stop-top">
+            <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
+              <span class="badge badge-saved">🩷 ${p.cat}</span>
+              <span style="font-size:12px; color:var(--ink-secondary); font-weight:600;">${p.country === 'au' ? '🇦🇺' : '🇳🇿'} ${p.region}</span>
+              ${p.day ? `<span class="badge badge-alpine">Day ${p.day}</span>` : ''}
+            </div>
+            ${p.rating ? `<span style="font-size:12px; font-weight:700; color:var(--ink-secondary);">★ ${p.rating}</span>` : ''}
+          </div>
+          <div class="stop-name">${p.name}</div>
+          <p class="stop-desc">${p.type}${p.address ? ' · ' + p.address : ''}</p>
+          ${p.personalNote ? `<div class="personal-note">💬 ${p.personalNote}</div>` : ''}
+          <div class="card-add-row" onclick="event.stopPropagation()">
+            <span style="font-size:11.5px; color:var(--ink-muted);">원클릭으로 일정에 넣기</span>
+            <button class="ghost-btn" onclick="window.appActions.openAddFromSaved('${p.id}')">+ 일정에 추가</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // --- BOOKINGS & STRATEGY TAB ---
+  function renderBookingsTab() {
+    const wrap = document.getElementById('bookings-content');
+    const items = DEFAULT_CHECKLIST.filter(c => state.countryFilter === 'all' || c.country === state.countryFilter);
+    const doneCount = items.filter(c => state.checklist[c.id]).length;
+    const pct = items.length ? Math.round((doneCount / items.length) * 100) : 0;
+    const strats = REGIONAL_STRATEGIES.filter(s => state.countryFilter === 'all' || s.country === state.countryFilter);
+
+    wrap.innerHTML = `
+      <div class="card">
+        <div class="stop-top">
+          <strong style="font-size:13.5px;">예약 진행 현황</strong>
+          <strong style="font-size:13px; color:var(--wine);">${doneCount} / ${items.length} 완료 (${pct}%)</strong>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+        <p class="stop-desc" style="margin-top:8px;">체크 상태는 이 기기에 자동 저장됩니다.</p>
+      </div>
+
+      <div class="section-head"><span>핵심 예약 체크리스트</span></div>
+      ${items.map(c => {
+        const checked = Boolean(state.checklist[c.id]);
+        return `
+          <div class="check-item">
+            <label class="check-label">
+              <input type="checkbox" ${checked ? 'checked' : ''} onchange="window.appActions.toggleChecklist('${c.id}')" />
+              <span class="${checked ? 'check-done' : ''}">${c.country === 'au' ? '🇦🇺' : '🇳🇿'} ${c.label}</span>
+            </label>
+            <button class="ghost-btn" onclick="window.appActions.goToDay(${c.day})">D${c.day}</button>
+          </div>
+        `;
+      }).join('')}
+
+      <div class="section-head" style="margin-top:8px;"><span>🅿️ 권역별 숙박·주차·동선 전략 (클릭 시 지도 이동)</span></div>
+      ${strats.map(s => `
+        <div class="item-card" onclick="window.appActions.jumpRegion('${s.jump}')">
+          <div class="stop-name" style="margin-top:0;">${s.country === 'au' ? '🇦🇺' : '🇳🇿'} ${s.region}</div>
+          <p class="stop-desc" style="color:var(--ink); margin-bottom:4px;"><strong>숙소:</strong> ${s.stay}</p>
+          <p class="stop-desc">${s.flow}</p>
+          <div class="warn-text">⚠️ ${s.tip}</div>
+        </div>
+      `).join('')}
+    `;
+  }
+
+  function renderRegionJumpBar() {
+    const bar = document.getElementById('region-jump-bar');
+    let presets = REGION_PRESETS.filter(p => state.countryFilter === 'all' || p.country === state.countryFilter);
+    if (state.countryFilter === 'all') {
+      presets = [
+        ...presets.filter(p => p.country === state.mapCountry),
+        ...presets.filter(p => p.country !== state.mapCountry)
+      ];
+    }
+    bar.innerHTML = presets.map(p => `
+      <button class="map-pill" onclick="window.appActions.jumpRegion('${p.id}')">${p.label}</button>
+    `).join('');
+  }
+
+  function updateLayerButtons() {
+    const cfg = [
+      ['layer-route', state.layers.route, 'active-layer'],
+      ['layer-wineries', state.layers.wineries, 'active-layer'],
+      ['layer-stays', state.layers.stays, 'active-layer-stay'],
+      ['layer-saved', state.layers.saved, 'active-layer-saved']
+    ];
+    cfg.forEach(([id, on, cls]) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.classList.remove('active-layer', 'active-layer-stay', 'active-layer-saved', 'active-layer-alpine');
+      if (on) btn.classList.add(cls);
+    });
+  }
+
+  function updateSwitchCountryBtn() {
+    const btn = document.getElementById('btn-switch-country');
+    if (btn) btn.textContent = state.mapCountry === 'au' ? '🇳🇿' : '🇦🇺';
+    renderRegionJumpBar();
+  }
+
+  function updateUIState() {
+    document.querySelectorAll('[data-country]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.country === state.countryFilter);
+    });
+    document.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.tab === state.activeTab);
+    });
+    document.querySelectorAll('[data-savedsub]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.savedsub === state.savedSubtab);
+    });
+    document.querySelectorAll('[data-wfilter]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.wfilter === state.wineryFilter);
+    });
+    document.querySelectorAll('[data-mob]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mob === state.mobileMode);
+    });
+
+    document.getElementById('panel-itinerary').classList.toggle('hidden', state.activeTab !== 'itinerary');
+    document.getElementById('panel-wineries').classList.toggle('hidden', state.activeTab !== 'wineries');
+    document.getElementById('panel-saved').classList.toggle('hidden', state.activeTab !== 'saved');
+    document.getElementById('panel-bookings').classList.toggle('hidden', state.activeTab !== 'bookings');
+
+    const ws = document.getElementById('workspace');
+    ws.classList.remove('mob-map', 'mob-list');
+    if (state.mobileMode === 'map') ws.classList.add('mob-map');
+    if (state.mobileMode === 'list') ws.classList.add('mob-list');
+
+    if (map && typeof google !== 'undefined') {
+      setTimeout(() => google.maps.event.trigger(map, 'resize'), 60);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // PUBLIC ACTIONS
+  // ---------------------------------------------------------------------------
+  window.appActions = {
+    goToDay(dayNum) {
+      state.activeTab = 'itinerary';
+      state.activeDay = Number(dayNum);
+      closeSheet();
+      updateUIState();
+      renderDayStrip();
+      renderItineraryBody();
+      renderAllMapLayers();
+      fitActiveDay();
+    },
+    openDayFromOverview(dayNum) {
+      state.overviewMode = false;
+      this.goToDay(dayNum);
+    },
+    focusStop(dayNum, stopId) {
+      const d = getDay(dayNum);
+      const idx = d.stops.findIndex(s => s.id === stopId);
+      if (idx < 0) return;
+      const stop = d.stops[idx];
+      panToPoint(stop.lat, stop.lng, 14, d.mapCountry);
+      selectItem({ kind: 'stop', id: stop.id, data: stop, dayNum, order: idx + 1 });
+    },
+    focusWinery(wineryId) {
+      const w = WINERY_BY_ID[wineryId];
+      if (!w) return;
+      panToPoint(w.lat, w.lng, 14, w.country);
+      selectItem({ kind: 'winery', id: w.id, data: w });
+    },
+    focusStay(stayId) {
+      const st = STAYS.find(s => s.id === stayId);
+      if (!st) return;
+      if (!state.layers.stays) { state.layers.stays = true; updateLayerButtons(); }
+      panToPoint(st.lat, st.lng, 14, st.country);
+      selectItem({ kind: 'stay', id: st.id, data: st });
+    },
+    focusSaved(savedId) {
+      const p = SAVED_PLACES.find(x => x.id === savedId);
+      if (!p) return;
+      if (!state.layers.saved) { state.layers.saved = true; updateLayerButtons(); }
+      panToPoint(p.lat, p.lng, 15, p.country);
+      selectItem({ kind: 'saved', id: p.id, data: p });
+    },
+    jumpRegion(presetId) {
+      const p = REGION_PRESETS.find(x => x.id === presetId);
+      if (!p || !map) return;
+      state.mapCountry = p.country;
+      updateSwitchCountryBtn();
+      map.panTo(p.center);
+      map.setZoom(p.zoom);
+    },
+    setWineryRegion(r) {
+      state.wineryRegion = r;
+      renderWineryRegionChips();
+      renderWineryList();
+      renderWineryLayer();
+      const list = getFilteredWineries();
+      if (list.length) fitPoints(list, 12);
+    },
+    setSavedCat(c) {
+      state.savedCat = c;
+      renderSavedCatChips();
+      renderSavedList();
+      renderSavedLayer();
+      const list = getFilteredSavedPlaces();
+      if (list.length) {
+        const core = list.filter(p => p.cat !== '기타 호주·NZ 버킷');
+        fitPoints(core.length ? core : list, 13);
+      }
+    },
+    toggleDayStatus(dayNum) {
+      state.dayStatus[dayNum] = state.dayStatus[dayNum] === '예약 완료' ? '예약 필요' : '예약 완료';
+      onScheduleMutated(`Day ${dayNum} 상태 변경`);
+    },
+    toggleChecklist(id) {
+      state.checklist[id] = !state.checklist[id];
+      persistState();
+      renderBookingsTab();
+    },
+    // --- EDITING & REORDERING ---
+    moveStop(dayNum, idx, delta) {
+      const d = getDay(dayNum);
+      const target = idx + delta;
+      if (target < 0 || target >= d.stops.length) return;
+      const [moved] = d.stops.splice(idx, 1);
+      d.stops.splice(target, 0, moved);
+      onScheduleMutated(`Day ${dayNum} 순서 변경`);
+    },
+    deleteStop(dayNum, stopId) {
+      const d = getDay(dayNum);
+      const idx = d.stops.findIndex(s => s.id === stopId);
+      if (idx < 0) return;
+      const removed = d.stops[idx];
+      if (!confirm(`"${removed.name}"을(를) Day ${dayNum} 일정에서 삭제할까요?`)) return;
+      d.stops.splice(idx, 1);
+      if (state.selected && state.selected.id === stopId) closeSheet();
+      onScheduleMutated(`Day ${dayNum} 경유지 삭제`);
+    },
+    onDragStart(e, dayNum, idx) {
+      state.dragSource = { dayNum, idx };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', String(idx));
+      if (e.currentTarget) e.currentTarget.classList.add('dragging');
+    },
+    onDragOver(e) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (e.currentTarget) e.currentTarget.classList.add('drag-over');
+    },
+    onDragLeave(e) {
+      if (e.currentTarget) e.currentTarget.classList.remove('drag-over');
+    },
+    onDrop(e, dayNum, targetIdx) {
+      e.preventDefault();
+      if (e.currentTarget) e.currentTarget.classList.remove('drag-over');
+      if (!state.dragSource || state.dragSource.dayNum !== dayNum) return;
+      const fromIdx = state.dragSource.idx;
+      state.dragSource = null;
+      if (fromIdx === targetIdx) return;
+      const d = getDay(dayNum);
+      const [moved] = d.stops.splice(fromIdx, 1);
+      d.stops.splice(targetIdx, 0, moved);
+      onScheduleMutated(`Day ${dayNum} 드래그 순서 변경`);
+    },
+    onDragEnd(e) {
+      state.dragSource = null;
+      if (e.currentTarget) e.currentTarget.classList.remove('dragging');
+      document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+    },
+    // --- ADD / EDIT MODAL LAUNCHERS ---
+    openAddBlank(dayNum) {
+      openPlaceModal({ dayNum: dayNum || state.activeDay });
+    },
+    openEditStopModal(dayNum, stopId) {
+      const d = getDay(dayNum);
+      const stop = d.stops.find(s => s.id === stopId);
+      if (!stop) return;
+      openPlaceModal({
+        edit: { dayNum, stopId },
+        dayNum,
+        time: stop.time,
+        name: stop.name,
+        kind: stop.kind,
+        lat: stop.lat,
+        lng: stop.lng,
+        detail: stop.detail || '',
+        wineryId: stop.wineryId,
+        starred: stop.starred,
+        booked: stop.booked
+      });
+    },
+    openAddFromWinery(wineryId) {
+      const w = WINERY_BY_ID[wineryId];
+      if (!w) return;
+      openPlaceModal({
+        dayNum: (w.days && w.days[0]) || state.activeDay,
+        time: '14:00',
+        name: w.name,
+        kind: 'winery',
+        lat: w.lat,
+        lng: w.lng,
+        detail: `${w.price} · ${w.dining} · ${w.note}`,
+        wineryId: w.id,
+        starred: w.starred,
+        booked: w.booked
+      });
+    },
+    openAddFromStay(stayId) {
+      const st = STAYS.find(s => s.id === stayId);
+      if (!st) return;
+      openPlaceModal({
+        dayNum: state.activeDay,
+        time: '15:00',
+        name: st.name,
+        kind: 'stay',
+        lat: st.lat,
+        lng: st.lng,
+        detail: `${st.address} · ${st.note}`,
+        booked: st.confirmed
+      });
+    },
+    openAddFromSaved(savedId) {
+      const p = SAVED_PLACES.find(x => x.id === savedId);
+      if (!p) return;
+      const k = p.cat === '와이너리(추가)' ? 'winery'
+        : p.cat === '맛집·카페·바' ? 'food' : 'activity';
+      openPlaceModal({
+        dayNum: p.day || state.activeDay,
+        time: '14:00',
+        name: `${p.name} (★${SAVED_LABEL})`,
+        kind: k,
+        lat: p.lat,
+        lng: p.lng,
+        detail: p.personalNote || `${p.type} · ${p.address || p.region}`,
+        starred: true
+      });
+    },
+    fitActiveDay
+  };
+
+  // ---------------------------------------------------------------------------
+  // MODAL & FORM EVENT LISTENERS
+  // ---------------------------------------------------------------------------
+  document.getElementById('place-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const dayNum = Number(document.getElementById('pm-day').value);
+    const time = document.getElementById('pm-time').value.trim() || '시간미정';
+    const name = document.getElementById('pm-name').value.trim();
+    const kind = document.getElementById('pm-kind').value;
+    const lat = parseFloat(document.getElementById('pm-lat').value);
+    const lng = parseFloat(document.getElementById('pm-lng').value);
+    const detail = document.getElementById('pm-detail').value.trim();
+
+    if (!name || Number.isNaN(lat) || Number.isNaN(lng)) {
+      document.getElementById('pm-geo-status').textContent = '장소명과 위도/경도를 입력하거나 지도에서 위치를 선택해 주세요.';
+      return;
+    }
+
+    const d = getDay(dayNum);
+    if (state.modalEdit) {
+      const stop = d.stops.find(s => s.id === state.modalEdit.stopId);
+      if (stop) {
+        stop.time = time;
+        stop.name = name;
+        stop.kind = kind;
+        stop.lat = lat;
+        stop.lng = lng;
+        stop.detail = detail;
+      }
+      closePlaceModal();
+      onScheduleMutated(`Day ${dayNum} 경유지 수정`);
+    } else {
+      const newStop = {
+        id: `custom-${Date.now()}`,
+        time,
+        name,
+        kind,
+        lat,
+        lng,
+        detail,
+        wineryId: state.modalMeta.wineryId || undefined,
+        starred: state.modalMeta.starred || undefined,
+        booked: state.modalMeta.booked || undefined
+      };
+      d.stops.push(newStop);
+      state.activeTab = 'itinerary';
+      state.activeDay = dayNum;
+      closePlaceModal();
+      closeSheet();
+      updateUIState();
+      onScheduleMutated(`Day ${dayNum}에 "${name}" 추가`);
+      fitActiveDay();
+    }
+  });
+
+  document.getElementById('pm-close').addEventListener('click', closePlaceModal);
+  document.getElementById('pm-cancel').addEventListener('click', closePlaceModal);
+  document.getElementById('pm-geocode-btn').addEventListener('click', geocodePlaceName);
+  document.getElementById('pm-pick-map').addEventListener('click', startMapPick);
+  document.getElementById('btn-cancel-pick').addEventListener('click', () => cancelMapPick(true));
+
+  // Excel Sync Modal Listeners
+  function openExcelModal() {
+    updateSyncIndicators();
+    document.getElementById('excel-modal').classList.remove('hidden');
+  }
+  function closeExcelModal() {
+    document.getElementById('excel-modal').classList.add('hidden');
+  }
+
+  document.getElementById('btn-excel-modal').addEventListener('click', openExcelModal);
+  document.getElementById('em-close').addEventListener('click', closeExcelModal);
+  document.getElementById('em-done').addEventListener('click', closeExcelModal);
+
+  document.getElementById('btn-link-local-xlsx').addEventListener('click', async () => {
+    if (typeof window.showSaveFilePicker !== 'function') {
+      showToast('이 브라우저는 자동 덮어쓰기를 지원하지 않아 .xlsx 파일 다운로드로 저장합니다.', 3200);
+      document.getElementById('btn-download-xlsx').click();
+      return;
+    }
+    try {
+      localFileHandle = await window.showSaveFilePicker({
+        suggestedName: `${EXPORT_PREFIX}.xlsx`,
+        types: [{
+          description: 'Excel 통합 문서 (.xlsx)',
+          accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] }
+        }]
+      });
+      await writeWorkbookToLocalHandle();
+      state.hasUnsavedExcel = false;
+      updateSyncIndicators();
+      showToast(`✅ "${localFileHandle.name}" 연결 완료! 이제 변경할 때마다 자동 저장됩니다.`, 3400);
+    } catch (err) {
+      if (err && err.name !== 'AbortError') {
+        showToast('파일 연결에 실패했습니다. 즉시 다운로드를 이용해 주세요.');
+      }
+    }
+  });
+
+  document.getElementById('btn-download-xlsx').addEventListener('click', () => {
+    try {
+      const wb = buildExcelWorkbook();
+      const ymd = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      XLSX.writeFile(wb, `${EXPORT_PREFIX}_${ymd}.xlsx`);
+      state.hasUnsavedExcel = false;
+      updateSyncIndicators();
+      showToast('✅ 4개 시트 엑셀(.xlsx) 파일이 다운로드되었습니다!');
+    } catch (err) {
+      showToast('엑셀 생성 중 오류가 발생했습니다: ' + err.message);
+    }
+  });
+
+  document.getElementById('input-import-xlsx').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      let updatedCount = 0;
+
+      ['호주 여행 일정', '퀸스타운 여행 일정'].forEach(sheetName => {
+        const ws = wb.Sheets[sheetName];
+        if (!ws) return;
+        const rows = XLSX.utils.sheet_to_json(ws);
+        rows.forEach(row => {
+          const dayStr = String(row['일차'] || '').trim();
+          const m = dayStr.match(/Day\s*(\d+)/i);
+          if (!m) return;
+          const dayNum = Number(m[1]);
+          const d = state.days.find(x => x.day === dayNum);
+          if (!d) return;
+          if (row['당일 숙소']) d.stay = String(row['당일 숙소']);
+          if (row['이동·주차 전략']) d.transport = String(row['이동·주차 전략']);
+          if (row['방문·마감 시간']) d.timing = String(row['방문·마감 시간']);
+          if (row['동선·거리 메모']) d.memo = String(row['동선·거리 메모']);
+          if (row['예약 상태']) state.dayStatus[dayNum] = String(row['예약 상태']);
+          if (row['경유지_JSON']) {
+            try {
+              const parsed = JSON.parse(row['경유지_JSON']);
+              if (Array.isArray(parsed)) d.stops = parsed;
+            } catch {}
+          }
+          updatedCount++;
+        });
+      });
+
+      persistState();
+      renderDayStrip();
+      renderItineraryBody();
+      renderAllMapLayers();
+      fitActiveDay();
+      showToast(`✅ 엑셀에서 ${updatedCount}개 일정을 불러왔습니다!`);
+      closeExcelModal();
+    } catch (err) {
+      showToast('엑셀 파일을 읽는 중 오류가 발생했습니다.');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  document.getElementById('btn-pull-gsheet').addEventListener('click', async () => {
+    await syncFromGoogleSheet(false);
+  });
+
+  document.getElementById('btn-push-gsheet').addEventListener('click', async () => {
+    try {
+      const ok = await pushToGoogleSheet();
+      updateSyncIndicators();
+      if (ok) {
+        state.hasUnsavedExcel = false;
+        showToast('✅ 현재 일정을 Google Sheets에 저장했습니다!');
+      } else {
+        showToast('시트 API가 아직 활성화되지 않았습니다. 최신 Code.gs를 Apps Script에 배포해 주세요.', 3800);
+      }
+    } catch {
+      showToast('구글 시트 저장 중 네트워크 오류가 발생했습니다.');
+    }
+  });
+
+  document.getElementById('btn-lock-app').addEventListener('click', () => {
+    if (!confirm('화면을 잠그고 이 기기의 자동 로그인을 해제할까요?')) return;
+    try { localStorage.removeItem(SESSION_KEY_STORAGE); } catch {}
+    window.location.reload();
+  });
+
+  document.getElementById('btn-copy-gas').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(APPS_SCRIPT_CODE);
+      showToast('📋 Google Apps Script 코드가 복사되었습니다!');
+    } catch {
+      prompt('아래 코드를 복사해 구글 시트 Apps Script에 붙여넣으세요:', APPS_SCRIPT_CODE);
+    }
+  });
+
+  document.getElementById('btn-reset-all').addEventListener('click', () => {
+    if (!confirm('모든 수정사항(추가한 장소, 변경한 순서)을 구글 시트 초기 일정으로 되돌릴까요?')) return;
+    state.days = deepClone(DEFAULT_DAYS);
+    state.dayStatus = Object.fromEntries(DEFAULT_DAYS.map(d => [d.day, d.status]));
+    state.hasUnsavedExcel = false;
+    persistState();
+    renderDayStrip();
+    renderItineraryBody();
+    renderAllMapLayers();
+    fitActiveDay();
+    updateSyncIndicators();
+    closeExcelModal();
+    showToast('↺ 초기 일정으로 복원되었습니다.');
+  });
+
+  // ---------------------------------------------------------------------------
+  // NAVIGATION & FILTER LISTENERS
+  // ---------------------------------------------------------------------------
+  document.querySelectorAll('[data-country]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.countryFilter = btn.dataset.country;
+      const vis = getVisibleDays();
+      if (!vis.some(d => d.day === state.activeDay)) state.activeDay = vis[0].day;
+      updateUIState();
+      renderRegionJumpBar();
+      renderDayStrip();
+      renderItineraryBody();
+      renderWineryRegionChips();
+      renderWineryList();
+      renderSavedList();
+      renderBookingsTab();
+      renderAllMapLayers();
+      if (state.countryFilter === 'au') window.appActions.jumpRegion('au-all');
+      else if (state.countryFilter === 'nz') window.appActions.jumpRegion('nz-all');
+      else fitActiveDay();
+    });
+  });
+
+  document.querySelectorAll('[data-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.activeTab = btn.dataset.tab;
+      updateUIState();
+      renderAllMapLayers();
+      if (state.activeTab === 'wineries') {
+        renderWineryRegionChips();
+        renderWineryList();
+      } else if (state.activeTab === 'saved') {
+        renderSavedCatChips();
+        renderSavedList();
+      } else if (state.activeTab === 'bookings') {
+        renderBookingsTab();
+      } else {
+        renderItineraryBody();
+        fitActiveDay();
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-savedsub]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.savedSubtab = btn.dataset.savedsub;
+      updateUIState();
+      renderSavedCatChips();
+      renderSavedList();
+      renderAllMapLayers();
+    });
+  });
+
+  document.querySelectorAll('[data-mob]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.mobileMode = btn.dataset.mob;
+      updateUIState();
+    });
+  });
+
+  document.getElementById('btn-overview-toggle').addEventListener('click', () => {
+    state.overviewMode = !state.overviewMode;
+    renderItineraryBody();
+  });
+
+  document.getElementById('winery-search').addEventListener('input', e => {
+    state.winerySearch = e.target.value;
+    renderWineryList();
+    renderWineryLayer();
+  });
+
+  document.querySelectorAll('[data-wfilter]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const f = btn.dataset.wfilter;
+      state.wineryFilter = state.wineryFilter === f ? null : f;
+      updateUIState();
+      renderWineryList();
+      renderWineryLayer();
+    });
+  });
+
+  document.getElementById('btn-fit-wineries').addEventListener('click', () => {
+    const list = getFilteredWineries();
+    if (list.length) fitPoints(list, 12);
+  });
+
+  document.getElementById('saved-search').addEventListener('input', e => {
+    state.savedSearch = e.target.value;
+    renderSavedList();
+    renderSavedLayer();
+  });
+
+  ['route', 'wineries', 'stays', 'saved'].forEach(key => {
+    document.getElementById(`layer-${key}`).addEventListener('click', () => {
+      state.layers[key] = !state.layers[key];
+      updateLayerButtons();
+      renderAllMapLayers();
+    });
+  });
+
+  document.getElementById('btn-fit-active').addEventListener('click', () => {
+    if (state.activeTab === 'wineries') {
+      const list = getFilteredWineries();
+      if (list.length) fitPoints(list, 12);
+    } else if (state.activeTab === 'saved' && state.savedSubtab === 'stays') {
+      const list = STAYS.filter(s => s.country === state.mapCountry);
+      if (list.length) fitPoints(list, 12);
+    } else {
+      fitActiveDay();
+    }
+  });
+
+  document.getElementById('btn-map-type').addEventListener('click', () => {
+    if (!map) return;
+    state.mapStyleIdx = (state.mapStyleIdx + 1) % MAP_MODES.length;
+    const mode = MAP_MODES[state.mapStyleIdx];
+    map.setMapTypeId(mode.typeId);
+    map.setOptions({ styles: mode.styles });
+    const btn = document.getElementById('btn-map-type');
+    btn.textContent = mode.label;
+    btn.title = mode.title;
+  });
+
+  document.getElementById('btn-switch-country').addEventListener('click', () => {
+    const next = state.mapCountry === 'au' ? 'nz' : 'au';
+    window.appActions.jumpRegion(next === 'au' ? 'au-all' : 'nz-all');
+  });
+
+  document.getElementById('sheet-close').addEventListener('click', closeSheet);
+
+  // Initial static render
+  renderRegionJumpBar();
+  renderDayStrip();
+  renderItineraryBody();
+  renderWineryRegionChips();
+  renderWineryList();
+  renderSavedCatChips();
+  renderSavedList();
+  renderBookingsTab();
+  updateLayerButtons();
+  updateSwitchCountryBtn();
+  updateSyncIndicators();
+  updateUIState();
+  syncFromGoogleSheet(true);
+  }
+})();

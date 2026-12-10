@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Private Travel Planner</title>
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23881337'/%3E%3Ctext x='32' y='44' font-size='32' text-anchor='middle'%3E%F0%9F%94%92%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- LOCK SCREEN OVERLAY (AES-256-GCM Encrypted Vault) -->
+  <div id="lock-screen" class="lock-screen">
+    <div class="lock-card">
+      <div class="lock-badge" aria-hidden="true">🔒</div>
+      <h1 class="lock-title">Private Travel Planner</h1>
+      <p class="lock-desc">개인 일정이 암호화되어 보호되고 있습니다.<br />비밀번호를 입력해 일정을 열어주세요.</p>
+
+      <form id="lock-form" class="lock-form" autocomplete="on">
+        <div class="lock-input-wrap">
+          <input
+            id="lock-password"
+            type="password"
+            class="lock-input"
+            placeholder="비밀번호 입력"
+            autocomplete="current-password"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            required
+          />
+          <button type="button" id="lock-toggle-vis" class="lock-vis-btn" aria-label="비밀번호 표시 전환">👁️</button>
+        </div>
+
+        <label class="lock-remember">
+          <input id="lock-remember-cb" type="checkbox" checked />
+          <span>이 기기에서 로그인 유지 (다음부터 바로 열림)</span>
+        </label>
+
+        <p id="lock-error" class="lock-error hidden" role="alert"></p>
+
+        <button id="lock-submit" type="submit" class="lock-submit-btn">잠금 해제</button>
+      </form>
+
+      <p class="lock-foot">AES-256-GCM 클라이언트 암호화 · 카카오톡/모바일 브라우저 지원</p>
+    </div>
+  </div>
+
+  <!-- MAIN APP SHELL (Hidden until vault is decrypted) -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">🍷</div>
+        <div class="brand-text">
+          <h1 id="brand-title" class="brand-title">Travel Planner</h1>
+          <p id="brand-sub" class="brand-sub"></p>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <button id="btn-excel-modal" class="excel-btn" title="구글 시트 자동 동기화 및 엑셀(.xlsx) 저장">
+          <span id="sync-btn-label">📊 시트·엑셀</span>
+          <span id="excel-sync-dot" class="sync-dot"></span>
+        </button>
+
+        <div class="seg-group" role="group" aria-label="국가 선택">
+          <button class="seg-btn active" data-country="all">전체 20일</button>
+          <button class="seg-btn" data-country="au">🇦🇺 호주</button>
+          <button class="seg-btn" data-country="nz">🇳🇿 뉴질랜드</button>
+        </div>
+
+        <div class="seg-group mob-seg" role="group" aria-label="모바일 화면 모드">
+          <button class="seg-btn active" data-mob="split">분할</button>
+          <button class="seg-btn" data-mob="map">지도</button>
+          <button class="seg-btn" data-mob="list">일정</button>
+        </div>
+
+        <button id="btn-lock-app" class="lock-btn" title="화면 잠금 (로그아웃)" aria-label="화면 잠금">🔒</button>
+      </div>
+    </header>
+
+    <!-- Main Split Workspace -->
+    <main id="workspace" class="workspace">
+      <!-- LEFT PANEL -->
+      <aside class="left-pane">
+        <nav class="nav-tabs" aria-label="주요 메뉴">
+          <button class="nav-tab active" data-tab="itinerary">📅 일정 <span id="tab-count-days">20</span></button>
+          <button class="nav-tab" data-tab="wineries">🍷 와이너리 48</button>
+          <button class="nav-tab" data-tab="saved" id="tab-saved-label">🩷 저장맵·숙소</button>
+          <button class="nav-tab" data-tab="bookings">✅ 예약·전략</button>
+        </nav>
+
+        <!-- TAB 1: ITINERARY -->
+        <section id="panel-itinerary" class="tab-panel">
+          <div class="panel-subbar">
+            <div class="subbar-row">
+              <span class="subbar-label">일차 선택 · 드래그/화살표로 순서 변경</span>
+              <button id="btn-overview-toggle" class="ghost-btn">전체 요약 보기</button>
+            </div>
+            <div id="day-strip" class="scroll-x"></div>
+          </div>
+          <div id="itinerary-body" class="scroll-y"></div>
+        </section>
+
+        <!-- TAB 2: WINERIES (48) -->
+        <section id="panel-wineries" class="tab-panel hidden">
+          <div class="panel-subbar">
+            <input id="winery-search" class="search-input" type="search" placeholder="와이너리명, 품종, 지역, 특징 검색..." />
+            <div id="winery-region-chips" class="scroll-x" style="margin-top:8px;"></div>
+            <div class="chip-row">
+              <button class="chip" data-wfilter="scheduled">📅 일정 포함</button>
+              <button class="chip" data-wfilter="starred">★ 맵저장</button>
+              <button class="chip" data-wfilter="dining">🍽️ 시음+식사</button>
+              <button class="chip" data-wfilter="tasting">🍷 시음 전용</button>
+            </div>
+            <div class="subbar-row" style="margin:8px 0 0;">
+              <span id="winery-count-label" class="subbar-label">48곳 표시 중</span>
+              <button id="btn-fit-wineries" class="ghost-btn">검색 결과 지도에 맞춤</button>
+            </div>
+          </div>
+          <div id="winery-list" class="scroll-y"></div>
+        </section>
+
+        <!-- TAB 3: SAVED GOOGLE MAPS LIST + STAY CANDIDATES -->
+        <section id="panel-saved" class="tab-panel hidden">
+          <div class="panel-subbar">
+            <div class="seg-group" style="width:100%; display:grid; grid-template-columns:1fr 1fr; margin-bottom:8px;">
+              <button id="subtab-somsik" class="seg-btn active" data-savedsub="somsik">🩷 저장 장소</button>
+              <button id="subtab-stays" class="seg-btn" data-savedsub="stays">🏡 숙소 확정·후보</button>
+            </div>
+            <div id="saved-filter-wrap">
+              <input id="saved-search" class="search-input" type="search" placeholder="장소명, 메모, 카테고리 검색..." />
+              <div id="saved-cat-chips" class="scroll-x" style="margin-top:8px;"></div>
+            </div>
+            <div class="subbar-row" style="margin:8px 0 0;">
+              <span id="saved-count-label" class="subbar-label"></span>
+              <a id="link-saved-maps" href="#" target="_blank" rel="noopener noreferrer" class="ghost-btn">구글맵 원본 목록 ↗</a>
+            </div>
+          </div>
+          <div id="saved-list" class="scroll-y"></div>
+        </section>
+
+        <!-- TAB 4: BOOKINGS & REGIONAL STRATEGY -->
+        <section id="panel-bookings" class="tab-panel hidden">
+          <div id="bookings-content" class="scroll-y"></div>
+        </section>
+      </aside>
+
+      <!-- RIGHT PANEL: GOOGLE MAPS -->
+      <section class="map-pane" aria-label="구글 지도">
+        <div id="google-map"></div>
+
+        <!-- Map Pick-Location Banner -->
+        <div id="pick-banner" class="pick-banner hidden">
+          <span>📍 지도에서 추가할 위치를 클릭하세요</span>
+          <button id="btn-cancel-pick" class="ghost-btn">취소</button>
+        </div>
+
+        <!-- Top Floating Overlays: Quick Jump + Layer Toggles -->
+        <div class="map-top-overlay">
+          <div id="region-jump-bar" class="map-overlay-row"></div>
+          <div class="map-overlay-row">
+            <button id="layer-route" class="map-pill active-layer">📍 일정 동선</button>
+            <button id="layer-wineries" class="map-pill active-layer">🍷 와이너리 48</button>
+            <button id="layer-stays" class="map-pill active-layer-stay">🏡 숙소 확정·후보</button>
+            <button id="layer-saved" class="map-pill active-layer-saved">🩷 저장맵</button>
+          </div>
+        </div>
+
+        <!-- Right-Side Map Tools -->
+        <div class="map-side-tools">
+          <button id="btn-fit-active" class="map-tool-btn" title="현재 일정에 지도 맞춤" aria-label="현재 일정에 맞춤">◎</button>
+          <button id="btn-map-type" class="map-tool-btn" title="지도 스타일 전환 (에디토리얼/위성/지형)" aria-label="지도 스타일 전환">🗺️</button>
+          <button id="btn-switch-country" class="map-tool-btn" title="호주 ↔ 뉴질랜드 지도 전환" aria-label="호주 뉴질랜드 전환">🇳🇿</button>
+        </div>
+
+        <!-- Bottom-Left Legend -->
+        <div class="map-legend">
+          <span class="legend-item"><span class="legend-dot" style="background:#881337;"></span>와이너리</span>
+          <span class="legend-item"><span class="legend-dot" style="background:#0f766e;"></span>관광·트래킹</span>
+          <span class="legend-item"><span class="legend-dot" style="background:#15803d;"></span>확정 숙소</span>
+          <span class="legend-item"><span class="legend-dot" style="background:#d97706;"></span>숙소 후보</span>
+          <span class="legend-item"><span class="legend-dot" style="background:#db2777;"></span><span id="legend-saved-label">저장맵</span></span>
+        </div>
+
+        <!-- Floating Selected Place Detail Card -->
+        <div id="place-sheet" class="place-sheet hidden">
+          <div class="sheet-head">
+            <div style="min-width:0;">
+              <div id="sheet-badges" class="sheet-badges"></div>
+              <h3 id="sheet-title" class="sheet-title"></h3>
+              <p id="sheet-sub" class="sheet-sub"></p>
+            </div>
+            <button id="sheet-close" class="sheet-close" aria-label="닫기">✕</button>
+          </div>
+          <div id="sheet-body" class="sheet-body"></div>
+          <div id="sheet-actions" class="sheet-actions"></div>
+        </div>
+
+        <!-- Graceful API Error Fallback -->
+        <div id="map-error-banner" class="map-error-banner hidden">
+          <div class="map-error-card">
+            <h3 style="margin:0 0 8px; font-size:16px;">Google Maps API 로드 안내</h3>
+            <p id="map-error-msg" style="margin:0 0 12px; font-size:13px; color:var(--ink-secondary); line-height:1.55;">
+              Google Maps API 키의 도메인 제한 또는 네트워크 상태로 지도가 표시되지 않을 수 있습니다.
+            </p>
+            <a id="link-map-error-maps" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary">구글맵 목록 바로 열기 ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL 1: ADD / EDIT PLACE IN ITINERARY -->
+  <div id="place-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pm-heading">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="pm-heading" class="modal-title">일정에 장소 추가</h2>
+        <button id="pm-close" class="sheet-close" aria-label="닫기">✕</button>
+      </div>
+      <form id="place-form" class="modal-body">
+        <div class="form-grid-2">
+          <label class="field">
+            <span>추가할 일차</span>
+            <select id="pm-day" class="field-input"></select>
+          </label>
+          <label class="field">
+            <span>방문 시간</span>
+            <input id="pm-time" type="text" class="field-input" placeholder="예: 14:30" value="14:00" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>장소명 *</span>
+          <div class="input-action-row">
+            <input id="pm-name" type="text" required class="field-input" placeholder="장소명을 입력하세요" />
+            <button type="button" id="pm-geocode-btn" class="btn-outline" title="장소명으로 좌표 자동 찾기">🔍 좌표 검색</button>
+          </div>
+          <span id="pm-geo-status" class="field-hint"></span>
+        </label>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span>카테고리</span>
+            <select id="pm-kind" class="field-input">
+              <option value="winery">🍷 와이너리</option>
+              <option value="food">🍽️ 맛집·카페·바</option>
+              <option value="activity">🥾 관광·트래킹·액티비티</option>
+              <option value="stay">🏡 숙소</option>
+              <option value="airport">✈️ 공항·교통</option>
+            </select>
+          </label>
+          <div class="field">
+            <span>지도 위치 지정</span>
+            <button type="button" id="pm-pick-map" class="btn-outline" style="width:100%; justify-content:center; height:36px;">📍 지도에서 클릭 선택</button>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span>위도 (Lat) *</span>
+            <input id="pm-lat" type="number" step="any" required class="field-input" placeholder="-37.8136" />
+          </label>
+          <label class="field">
+            <span>경도 (Lng) *</span>
+            <input id="pm-lng" type="number" step="any" required class="field-input" placeholder="144.9631" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>메모 / 상세 설명</span>
+          <textarea id="pm-detail" rows="2" class="field-input" placeholder="예약 정보, 추천 메뉴, 이동 팁 등을 적어두세요"></textarea>
+        </label>
+
+        <div class="modal-foot">
+          <button type="button" id="pm-cancel" class="btn-outline">취소</button>
+          <button type="submit" id="pm-submit" class="btn-primary">일정에 반영하기</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL 2: GOOGLE SHEETS & EXCEL (.XLSX) SYNC -->
+  <div id="excel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="em-heading">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2 id="em-heading" class="modal-title">📊 구글 시트 &amp; 엑셀(.xlsx) 동기화</h2>
+        <button id="em-close" class="sheet-close" aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Section 1: Google Sheets Live Sync -->
+        <div class="sync-box">
+          <div class="sync-box-head">
+            <div>
+              <strong>1. Google Sheets 실시간 양방향 동기화</strong>
+              <p class="sync-desc">일정 추가/순서 변경 시 Google Sheets에 자동 저장되며, 카카오톡 인앱 브라우저에서도 쿠키 충돌 없이 동작합니다.</p>
+            </div>
+            <span id="gsheet-badge" class="badge badge-neutral">확인 중</span>
+          </div>
+
+          <div class="sync-btn-row" style="margin-top:6px;">
+            <button id="btn-pull-gsheet" class="btn-primary">🔄 시트에서 최신 불러오기</button>
+            <button id="btn-push-gsheet" class="btn-outline">☁️ 지금 시트에 저장</button>
+            <a id="link-gsheet" href="#" target="_blank" rel="noopener noreferrer" class="btn-outline">구글 시트 열기 ↗</a>
+          </div>
+
+          <div class="sync-btn-row" style="margin-top:4px;">
+            <button id="btn-copy-gas" class="btn-outline">📋 최신 Code.gs 복사 (API 활성화용)</button>
+          </div>
+
+          <p id="gsheet-hint" class="field-hint">Apps Script에 최신 <code>Code.gs</code>를 붙여넣고 <code>배포 → 배포 관리 → 새 버전</code>을 한 번만 적용하면 양방향 실시간 동기화가 활성화됩니다.</p>
+        </div>
+
+        <!-- Section 2: Local Excel (.xlsx) -->
+        <div class="sync-box">
+          <div class="sync-box-head">
+            <div>
+              <strong>2. 엑셀 파일 (.xlsx) 백업 · 다운로드 · 불러오기</strong>
+              <p class="sync-desc">4개 시트(호주 일정 · 호주 와이너리 · 뉴질랜드 일정 · 뉴질랜드 와이너리)가 모두 포함된 실제 Excel 파일로 저장됩니다.</p>
+            </div>
+            <span id="local-xlsx-badge" class="badge badge-neutral">미연결</span>
+          </div>
+
+          <div class="sync-btn-row">
+            <button id="btn-download-xlsx" class="btn-outline">⬇️ 엑셀(.xlsx) 즉시 다운로드</button>
+            <label class="btn-outline" style="cursor:pointer;">
+              ⬆️ 엑셀(.xlsx) 불러오기
+              <input id="input-import-xlsx" type="file" accept=".xlsx,.xls" style="display:none;" />
+            </label>
+            <button id="btn-link-local-xlsx" class="btn-outline">🔗 PC 로컬 엑셀 자동저장</button>
+          </div>
+          <p id="local-xlsx-hint" class="field-hint">모바일에서는 다운로드/불러오기를, PC Chrome/Edge에서는 로컬 파일 자동저장을 사용할 수 있습니다.</p>
+        </div>
+
+        <!-- Section 3: Reset -->
+        <div class="modal-foot" style="justify-content:space-between;">
+          <button id="btn-reset-all" class="btn-outline" style="color:#b91c1c; border-color:#fecaca;">↺ 초기 일정으로 복원</button>
+          <button id="em-done" class="btn-primary">닫기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- SheetJS loaded asynchronously -->
+  <script async defer src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
