@@ -421,6 +421,7 @@ code {
   display: inline-block;
 }
 .status-dot.done { background: var(--stay-confirmed); }
+.status-dot.pending { background: #2563eb; }
 .status-dot.todo { background: var(--stay-candidate); }
 
 /* Cards */
@@ -478,6 +479,7 @@ code {
 }
 
 .badge-done { background: var(--stay-confirmed-soft); color: var(--stay-confirmed); border: 1px solid #bbf7d0; }
+.badge-pending { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
 .badge-todo { background: var(--stay-candidate-soft); color: var(--stay-candidate); border: 1px solid var(--stay-candidate-border); }
 .badge-wine { background: var(--wine-soft); color: var(--wine); border: 1px solid var(--wine-border); }
 .badge-saved { background: var(--saved-soft); color: var(--saved); border: 1px solid var(--saved-border); }

@@ -223,14 +223,28 @@
     });
   });
 
-  const STORAGE_KEY = 'trip_map_planner_state_v4';
+  const STORAGE_KEY = 'trip_map_planner_state_v5';
+  const PREV_STORAGE_KEY = 'trip_map_planner_state_v4';
 
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
   }
 
   function loadSaved() {
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); }
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+      const prevRaw = localStorage.getItem(PREV_STORAGE_KEY);
+      if (prevRaw) {
+        const prev = JSON.parse(prevRaw);
+        return {
+          wineWishlist: prev.wineWishlist || {},
+          wineTastings: prev.wineTastings || {},
+          gsheetWebhook: prev.gsheetWebhook || ''
+        };
+      }
+      return {};
+    }
     catch { return {}; }
   }
   const saved = loadSaved();
@@ -379,9 +393,25 @@
     };
   }
 
-  function makeStayPinIcon(confirmed, selected = false) {
+  function getDayStatusMeta(status) {
+    if (status === '예약 완료') {
+      return { dot: 'done', badge: 'badge-done', label: '✓ 예약 완료' };
+    }
+    if (status === '가예약(무료취소)' || (status && status.includes('가예약'))) {
+      return { dot: 'pending', badge: 'badge-pending', label: `⏳ ${status}` };
+    }
+    return { dot: 'todo', badge: 'badge-todo', label: `● ${status || '예약 필요'}` };
+  }
+
+  function getStayStatusMeta(st) {
+    if (st.confirmed) return { badge: 'badge-done', label: '✓ 확정 숙소', short: '확정' };
+    if (st.pending) return { badge: 'badge-pending', label: '⏳ 승인대기·가예약', short: '가예약' };
+    return { badge: 'badge-todo', label: '🏡 숙소 후보', short: '후보' };
+  }
+
+  function makeStayPinIcon(confirmed, selected = false, pending = false) {
     const s = selected ? 36 : 29;
-    const fill = confirmed ? '#15803d' : '#d97706';
+    const fill = confirmed ? '#15803d' : (pending ? '#2563eb' : '#d97706');
     const dash = confirmed ? '' : 'stroke-dasharray="3,2"';
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 32 32">
       <rect x="3" y="3" width="26" height="26" rx="8" fill="${fill}" stroke="#ffffff" stroke-width="${selected ? 3 : 2.2}" ${dash}/>
@@ -841,12 +871,13 @@
     const list = STAYS.filter(s => state.countryFilter === 'all' || s.country === state.countryFilter);
     list.forEach(st => {
       const isSel = state.selected && state.selected.kind === 'stay' && state.selected.id === st.id;
+      const sm = getStayStatusMeta(st);
       const marker = new google.maps.Marker({
         position: { lat: st.lat, lng: st.lng },
         map,
-        title: `🏡 ${st.name} (${st.confirmed ? '확정' : '후보'})`,
-        icon: makeStayPinIcon(st.confirmed, isSel),
-        zIndex: isSel ? 860 : (st.confirmed ? 310 : 280)
+        title: `🏡 ${st.name} (${sm.short})`,
+        icon: makeStayPinIcon(st.confirmed, isSel, Boolean(st.pending)),
+        zIndex: isSel ? 860 : (st.confirmed ? 310 : (st.pending ? 295 : 280))
       });
       marker.addListener('click', () => {
         if (state.pickingOnMap) return;
@@ -1323,8 +1354,9 @@
       `;
     } else if (item.kind === 'stay') {
       const st = item.data;
+      const sm = getStayStatusMeta(st);
       badges.innerHTML = `
-        <span class="badge ${st.confirmed ? 'badge-done' : 'badge-todo'}">${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'}</span>
+        <span class="badge ${sm.badge}">${sm.label}</span>
         <span class="badge badge-neutral">${st.region}</span>
         <span class="badge badge-alpine">${st.days}</span>
       `;
@@ -1497,11 +1529,11 @@
 
     strip.innerHTML = list.map(d => {
       const active = d.day === state.activeDay;
-      const done = state.dayStatus[d.day] === '예약 완료';
+      const sm = getDayStatusMeta(state.dayStatus[d.day]);
       const flag = d.country === 'both' ? '✈️' : d.country === 'au' ? '🇦🇺' : '🇳🇿';
       return `
         <button id="day-pill-${d.day}" class="day-pill ${active ? 'active' : ''}" onclick="window.appActions.goToDay(${d.day})">
-          <span class="day-pill-top">D${d.day} <span class="status-dot ${done ? 'done' : 'todo'}"></span></span>
+          <span class="day-pill-top">D${d.day} <span class="status-dot ${sm.dot}"></span></span>
           <span class="day-pill-sub">${flag} ${d.date.slice(0, 5)}</span>
         </button>
       `;
@@ -1520,16 +1552,16 @@
       body.innerHTML = getVisibleDays().map(d => {
         const active = d.day === state.activeDay;
         const scrollActive = d.day === state.scrollOverviewDay;
-        const done = state.dayStatus[d.day] === '예약 완료';
+        const sm = getDayStatusMeta(state.dayStatus[d.day]);
         const wc = d.stops.filter(s => s.kind === 'winery').length;
         return `
           <div class="item-card ${active ? 'selected' : ''} ${scrollActive ? 'scroll-active' : ''}" data-overview-day="${d.day}" onclick="window.appActions.openDayFromOverview(${d.day})">
             <div class="stop-top">
               <span style="font-size:12px; font-weight:700;">${d.country === 'nz' ? '🇳🇿' : d.country === 'both' ? '✈️' : '🇦🇺'} Day ${d.day} · ${d.date}</span>
-              <span class="badge ${done ? 'badge-done' : 'badge-todo'}">${state.dayStatus[d.day]}</span>
+              <span class="badge ${sm.badge}">${sm.label}</span>
             </div>
             <div class="stop-name">${d.title}</div>
-            <p class="stop-desc">🏡 ${d.stay} · 경유지 ${d.stops.length}곳${wc ? ` (🍷 ${wc})` : ''}</p>
+            <p class="stop-desc">🏡 ${d.stay}${d.freeCancel ? ` · 🗓️ 무료취소 ${d.freeCancel}` : ''} · 경유지 ${d.stops.length}곳${wc ? ` (🍷 ${wc})` : ''}</p>
           </div>
         `;
       }).join('');
@@ -1537,7 +1569,7 @@
     }
 
     const d = getDay(state.activeDay);
-    const done = state.dayStatus[d.day] === '예약 완료';
+    const sm = getDayStatusMeta(state.dayStatus[d.day]);
     const distKm = computeDayDistanceKm(d.stops);
     const vis = getVisibleDays();
     const pos = vis.findIndex(x => x.day === d.day);
@@ -1558,8 +1590,8 @@
             </div>
             <h2 class="day-title">${d.title}</h2>
           </div>
-          <button class="badge clickable-badge ${done ? 'badge-done' : 'badge-todo'}" onclick="window.appActions.toggleDayStatus(${d.day})" title="클릭하여 상태 전환">
-            ${done ? '✓ 예약 완료' : '● 예약 필요'}
+          <button class="badge clickable-badge ${sm.badge}" onclick="window.appActions.toggleDayStatus(${d.day})" title="클릭하여 상태 전환 (예약 필요 → 가예약 → 예약 완료)">
+            ${sm.label}
           </button>
         </div>
 
@@ -1567,6 +1599,7 @@
 
         <div class="info-rows">
           <div class="info-row"><span class="info-key">🏡 숙소</span><span><strong>${d.stay}</strong></span></div>
+          ${d.freeCancel ? `<div class="info-row"><span class="info-key">🗓️ 무료취소</span><span style="color:#1d4ed8; font-weight:700;">${d.freeCancel}</span></div>` : ''}
           <div class="info-row"><span class="info-key">🚗 이동</span><span>${d.transport}${distKm > 0 ? ` · 약 ${distKm}km` : ''}</span></div>
           <div class="info-row"><span class="info-key">⏰ 유의</span><span style="color:var(--warn); font-weight:600;">${d.timing}</span></div>
         </div>
@@ -1872,7 +1905,7 @@
         id: st.id,
         country: st.country,
         name: st.name,
-        sub: `${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'} · ${st.days}${st.rating ? ' · ★ ' + st.rating : ''}`,
+        sub: `${getStayStatusMeta(st).label} · ${st.days}${st.rating ? ' · ★ ' + st.rating : ''}`,
         desc: st.note,
         extra: st.address,
         warning: '',
@@ -2452,15 +2485,18 @@
     if (state.savedSubtab === 'stays') {
       const list = STAYS.filter(s => state.countryFilter === 'all' || s.country === state.countryFilter);
       const confCount = list.filter(s => s.confirmed).length;
-      countLabel.textContent = `확정 ${confCount}곳 · 후보 ${list.length - confCount}곳`;
+      const pendCount = list.filter(s => !s.confirmed && s.pending).length;
+      const candCount = list.length - confCount - pendCount;
+      countLabel.textContent = `확정 ${confCount}곳${pendCount ? ` · 가예약 ${pendCount}곳` : ''} · 후보 ${candCount}곳`;
 
       wrap.innerHTML = list.map(st => {
         const isSel = state.selected && state.selected.kind === 'stay' && state.selected.id === st.id;
+        const sm = getStayStatusMeta(st);
         return `
           <div class="item-card ${isSel ? 'selected' : ''}" onclick="window.appActions.focusStay('${st.id}')">
             <div class="stop-top">
               <div style="display:flex; gap:5px; flex-wrap:wrap; align-items:center;">
-                <span class="badge ${st.confirmed ? 'badge-done' : 'badge-todo'}">${st.confirmed ? '✓ 확정 숙소' : '🏡 숙소 후보'}</span>
+                <span class="badge ${sm.badge}">${sm.label}</span>
                 <span class="badge badge-neutral">${st.country === 'au' ? '🇦🇺' : '🇳🇿'} ${st.region}</span>
               </div>
               <span class="badge badge-alpine">${st.days}</span>
@@ -2745,8 +2781,11 @@
       }
     },
     toggleDayStatus(dayNum) {
-      state.dayStatus[dayNum] = state.dayStatus[dayNum] === '예약 완료' ? '예약 필요' : '예약 완료';
-      onScheduleMutated(`Day ${dayNum} 상태 변경`);
+      const cur = state.dayStatus[dayNum];
+      state.dayStatus[dayNum] = cur === '예약 필요'
+        ? '가예약(무료취소)'
+        : (cur === '가예약(무료취소)' ? '예약 완료' : '예약 필요');
+      onScheduleMutated(`Day ${dayNum} 상태 변경 (${state.dayStatus[dayNum]})`);
     },
     toggleChecklist(id) {
       state.checklist[id] = !state.checklist[id];
