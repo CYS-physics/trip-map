@@ -223,8 +223,8 @@
     });
   });
 
-  const STORAGE_KEY = 'trip_map_planner_state_v7';
-  const PREV_STORAGE_KEY = 'trip_map_planner_state_v6';
+  const STORAGE_KEY = 'trip_map_planner_state_v8';
+  const PREV_STORAGE_KEY = 'trip_map_planner_state_v7';
 
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
