@@ -223,8 +223,8 @@
     });
   });
 
-  const STORAGE_KEY = 'trip_map_planner_state_v12';
-  const PREV_STORAGE_KEY = 'trip_map_planner_state_v11';
+  const STORAGE_KEY = 'trip_map_planner_state_v13';
+  const PREV_STORAGE_KEY = 'trip_map_planner_state_v12';
 
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
@@ -1348,6 +1348,7 @@
       actions.innerHTML = `
         <div style="display:flex; gap:5px; flex-wrap:wrap;">
           <button class="btn-alpine" onclick="window.appActions.openAddFromWinery('${w.id}')">+ Day ${targetAddDay}에 추가</button>
+          ${w.bookingUrl ? `<a href="${w.bookingUrl}" target="_blank" rel="noopener noreferrer" class="btn-outline">🔗 예약 ↗</a>` : ''}
           ${wCat && wCat.website ? `<a href="${wCat.website}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 홈페이지 ↗</a>` : (officialLink ? `<a href="${officialLink.url}" target="_blank" rel="noopener noreferrer" class="btn-outline">공식 산지 ↗</a>` : '')}
         </div>
         <a href="${gmapsPlaceUrl(w.name, w.lat, w.lng)}" target="_blank" rel="noopener noreferrer" class="btn-primary">Google Maps ↗</a>
@@ -1671,6 +1672,7 @@
                 <div class="stop-name">${stop.name}</div>
                 <p class="stop-desc">${stop.detail || ''}</p>
                 ${w && w.warning ? `<div class="warn-text">⚠️ ${w.warning}</div>` : ''}
+                ${(stop.bookingUrl || (w && w.bookingUrl)) ? `<div style="margin-top:6px;" onclick="event.stopPropagation()"><a class="ext-link" href="${stop.bookingUrl || w.bookingUrl}" target="_blank" rel="noopener noreferrer">🔗 예약 / 공식 링크 ↗</a></div>` : ''}
               </div>
             </div>
           </div>
@@ -2442,6 +2444,7 @@
           <div class="card-add-row" onclick="event.stopPropagation()">
             <span style="font-size:11.5px; color:var(--ink-muted);">${w.booking}</span>
             <div style="display:flex; gap:6px; align-items:center;">
+              ${w.bookingUrl ? `<a href="${w.bookingUrl}" target="_blank" rel="noopener noreferrer" class="ext-link">🔗 예약 ↗</a>` : ''}
               ${cat && cat.website ? `<a href="${cat.website}" target="_blank" rel="noopener noreferrer" class="ext-link">공식 ↗</a>` : ''}
               <button class="ghost-btn" onclick="window.appActions.openAddFromWinery('${w.id}')">+ ${w.recommendedDays && w.recommendedDays.length && !w.days.length ? 'Day ' + w.recommendedDays[0] + ' 추가' : '일정에 추가'}</button>
             </div>
