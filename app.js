@@ -1919,11 +1919,12 @@
       seenPoints.push({ lat: st.lat, lng: st.lng, name: st.name.toLowerCase() });
     });
 
-    // 3. Saved Google Maps places in this region (deduplicated against wineries/stays)
+    // 3. Saved Google Maps places in this region (deduplicated against wineries/stays only)
+    const wineryStayPoints = seenPoints.slice();
     SAVED_PLACES.forEach(p => {
       const rid = classifyPlaceToRegionId(p.country, p.region, p.name, p.lat, p.lng);
       if (rid !== regionId) return;
-      const dup = seenPoints.some(sp => isNearPoint(sp, p, 0.002));
+      const dup = wineryStayPoints.some(sp => isNearPoint(sp, p, 0.002));
       if (dup) return;
       const mappedCat = p.cat === '와이너리(추가)' ? 'winery'
         : (p.cat === '맛집·카페·바' ? 'food' : 'activity');
